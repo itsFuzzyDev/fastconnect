@@ -177,7 +177,7 @@ func relayOne(t *testing.T, from, to *websocket.Conn, payload []byte) (writeErr,
 	}
 }
 
-func TestPairRelaysMessageAtLimit(t *testing.T) {
+func TestPairRelaysMessagesAcrossSizes(t *testing.T) {
 	directions := []struct {
 		name             string
 		environmentSends bool
@@ -195,14 +195,24 @@ func TestPairRelaysMessageAtLimit(t *testing.T) {
 			if dir.environmentSends {
 				from, to = environment, device
 			}
-			payload := relayPayload(maxDataMessageBytes)
-			writeErr, readErr, got := relayOne(t, from, to, payload)
-			if writeErr != nil || readErr != nil || !bytes.Equal(got, payload) {
-				t.Fatalf("message at limit %d: write=%v read=%v bytes=%d", len(payload), writeErr, readErr, len(got))
+			payloads := []struct {
+				name string
+				data []byte
+			}{
+				{"one byte", []byte{0x00}},
+				{"four kilobytes", relayPayload(4 << 10)},
+				{"one byte below limit", relayPayload(maxDataMessageBytes - 1)},
+				{"at limit", relayPayload(maxDataMessageBytes)},
 			}
-			// A message past the limit must not break the boundary at the limit.
+			for _, tc := range payloads {
+				writeErr, readErr, got := relayOne(t, from, to, tc.data)
+				if writeErr != nil || readErr != nil || !bytes.Equal(got, tc.data) {
+					t.Fatalf("%s message %d bytes: write=%v read=%v bytes=%d", tc.name, len(tc.data), writeErr, readErr, len(got))
+				}
+			}
+			// A follow-up message still goes through after one at the limit.
 			small := []byte("next message")
-			writeErr, readErr, got = relayOne(t, from, to, small)
+			writeErr, readErr, got := relayOne(t, from, to, small)
 			if writeErr != nil || readErr != nil || !bytes.Equal(got, small) {
 				t.Fatalf("follow-up message: write=%v read=%v got=%q", writeErr, readErr, got)
 			}
@@ -232,6 +242,12 @@ func TestPairRejectsOversizedMessage(t *testing.T) {
 			_, readErr, got := relayOne(t, from, to, payload)
 			if readErr == nil {
 				t.Fatalf("peer received a complete message of %d bytes from a %d byte send", len(got), len(payload))
+			}
+			if status := websocket.CloseStatus(readErr); status != websocket.StatusMessageTooBig {
+				t.Fatalf("oversized message closed peer with status %v, want %v", status, websocket.StatusMessageTooBig)
+			}
+			if len(got) != 0 {
+				t.Fatalf("peer received %d bytes from an oversized message, want none", len(got))
 			}
 			rig.waitIdle()
 		})

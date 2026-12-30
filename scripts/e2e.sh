@@ -134,7 +134,7 @@ wait_environments() {
   local want="$1" i=0
   while [ "$i" -lt 150 ]; do
     ENVIRONMENTS_NOW="$("$BIN" environments --state "$WORK/client" 2>/dev/null || true)"
-    if printf '%s\n' "$ENVIRONMENTS_NOW" | awk -v want="$want" '$1=="dev" && $2==want && length($3)==16 {ok=1} END{exit !ok}'; then return 0; fi
+    if printf '%s\n' "$ENVIRONMENTS_NOW" | awk -v want="$want" '$1=="dev" && $2==want && $3 ~ /^[0-9a-f]{16}$/ {ok=1} END{exit !ok}'; then return 0; fi
     i=$((i + 1))
     sleep 0.1
   done
@@ -142,7 +142,7 @@ wait_environments() {
 }
 wait_environments online || { echo "$ENVIRONMENTS_NOW" >&2; cat "$WORK/environment1.log" "$WORK/hub1.log" >&2; fail "environments never showed dev online"; }
 ENVIRONMENTS_OUT="$ENVIRONMENTS_NOW"
-pass "environments shows dev online with a 16-hex fingerprint prefix"
+pass "environments shows dev online with a 16-character lowercase hex fingerprint prefix"
 
 # Real loopback HTTP target on the environment side.
 REMOTE_PORT="$(free_port)"
@@ -188,9 +188,20 @@ pass "curl through forward returned the exact target body with the unique marker
 [ "$(perm "$WORK/client/pins.json")" = "600" ] || fail "pins.json is not 0600"
 PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
 LISTED_PREFIX="$(printf '%s\n' "$ENVIRONMENTS_OUT" | awk '$1=="dev"{print $3}')"
+ACTUAL_FP="$(python3 - "$WORK/environment/identity.pem" <<'PY'
+import hashlib, pathlib, re, ssl, sys
+pem = pathlib.Path(sys.argv[1]).read_text()
+blocks = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+if len(blocks) != 1:
+    raise SystemExit("expected one certificate in identity.pem")
+print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(blocks[0])).hexdigest())
+PY
+)" || fail "could not hash the environment certificate independently"
+[ "${#ACTUAL_FP}" -eq 64 ] || fail "independent certificate hash has wrong length"
 [ "${#PIN}" -eq 64 ] || fail "stored pin has wrong length"
-[ "${PIN:0:16}" = "$LISTED_PREFIX" ] || fail "stored pin does not match the hub-listed prefix"
-pass "client pinned the environment fingerprint from the hub listing on first successful handshake"
+[ "$PIN" = "$ACTUAL_FP" ] || fail "stored pin does not match the SHA-256 of the environment certificate"
+[ "${ACTUAL_FP:0:16}" = "$LISTED_PREFIX" ] || fail "hub-listed prefix does not match the environment certificate"
+pass "client pinned the actual environment certificate fingerprint and it matches the hub listing"
 
 for _ in $(seq 1 50); do
   if grep -Eq "session close environment=dev port=$REMOTE_PORT client_to_environment=[1-9][0-9]* environment_to_client=[1-9][0-9]*" "$WORK/hub1.log"; then break; fi
@@ -230,7 +241,7 @@ grep -q "not logged in" "$WORK/fresh.err" || fail "fresh environments error is n
 LOCAL_FRESH="$(free_port)"
 if "$BIN" forward dev "$LOCAL_FRESH:$REMOTE_PORT" --state "$WORK/fresh" >"$WORK/fresh-fwd.out" 2>"$WORK/fresh-fwd.err"; then fail "forward succeeded without login"; fi
 grep -q "not logged in" "$WORK/fresh-fwd.err" || fail "fresh forward error is not clear"
-pass "a fresh unlogged client is refused by both environments and forward"
+pass "a fresh unlogged client is refused by the environments command and the forward command"
 
 # Wrong device token and wrong admin token.
 cp -R "$WORK/client" "$WORK/badclient"
@@ -357,6 +368,7 @@ if ! QUICK_ADD="$("$BIN" add-environment quick --hub "$HUB" --admin "$ADMIN" 2>"
   fail "add-environment quick failed"
 fi
 QUICK_INVITE="$(printf '%s\n' "$QUICK_ADD" | awk '/^invite: /{print $2; exit}')"
+QUICK_CODE="$(decode_code "$(fragment_of "$QUICK_INVITE")")"
 if ! "$BIN" environment "$QUICK_INVITE" --state "$WORK/quick" --enroll-only >"$WORK/quick.out" 2>"$WORK/quick.err"; then
   cat "$WORK/quick.err" >&2
   fail "environment --enroll-only failed"
@@ -371,7 +383,8 @@ pass "the unique payload marker is absent from hub state and all hub logs"
 
 ENVIRONMENT_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/environment/config.json")"
 CLIENT_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/client/config.json")"
-for secret in "$ADMIN" "$ENVIRONMENT_TOKEN" "$CLIENT_TOKEN" "$ENVIRONMENT_CODE" "$CLIENT_CODE" "wrong-device-token-0000000000" "wrong-admin-token-0000000000"; do
+QUICK_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/quick/config.json")"
+for secret in "$ADMIN" "$ENVIRONMENT_TOKEN" "$CLIENT_TOKEN" "$QUICK_TOKEN" "$ENVIRONMENT_CODE" "$CLIENT_CODE" "$QUICK_CODE" "wrong-device-token-0000000000" "wrong-admin-token-0000000000"; do
   if grep -Fq -- "$secret" "$WORK/hub/hub.json" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "a plaintext secret appeared in hub state or logs"; fi
 done
 pass "hub state and logs contain no plaintext admin token, environment or device tokens, invite codes or rejected token attempts"

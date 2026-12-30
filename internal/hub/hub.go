@@ -40,7 +40,7 @@ type controlMessage struct {
 	Port    int    `json:"port"`
 }
 
-// Handler returns the hub's HTTP and WebSocket surface under /v1.
+// Handler returns the hub's HTTP and WebSocket routes.
 func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealth)

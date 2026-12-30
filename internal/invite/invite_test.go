@@ -22,6 +22,59 @@ func TestValidName(t *testing.T) {
 	}
 }
 
+func TestNewSecretShapeAndUniqueness(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 64; i++ {
+		code, err := NewSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(code) != 43 {
+			t.Fatalf("secret length = %d, want 43", len(code))
+		}
+		if strings.ContainsAny(code, "=+/ ") {
+			t.Fatalf("secret %q is not unpadded base64url", code)
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(code)
+		if err != nil {
+			t.Fatalf("secret %q does not decode as base64url: %v", code, err)
+		}
+		if len(raw) != SecretBytes {
+			t.Fatalf("secret decodes to %d bytes, want %d", len(raw), SecretBytes)
+		}
+		if seen[code] {
+			t.Fatalf("NewSecret repeated %q", code)
+		}
+		seen[code] = true
+	}
+}
+
+func TestValidCode(t *testing.T) {
+	raw := make([]byte, SecretBytes)
+	for i := range raw {
+		raw[i] = byte(i*11 + 5)
+	}
+	good := base64.RawURLEncoding.EncodeToString(raw)
+	if !ValidCode(good) {
+		t.Fatalf("ValidCode(%q) = false, want true", good)
+	}
+	bad := map[string]string{
+		"empty":          "",
+		"too short":      good[:42],
+		"too long":       good + "A",
+		"padded":         base64.URLEncoding.EncodeToString(raw),
+		"invalid letter": "!" + good[1:],
+		"space inside":   good[:10] + " " + good[11:],
+		"leading space":  " " + good,
+		"non-ASCII text": "dév",
+	}
+	for name, code := range bad {
+		if ValidCode(code) {
+			t.Errorf("%s: ValidCode(%q) = true, want false", name, code)
+		}
+	}
+}
+
 func roundTrip(t *testing.T, kind string) {
 	t.Helper()
 	code, err := NewSecret()
