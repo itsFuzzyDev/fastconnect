@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# End-to-end check of the real fastconnect binary. Everything runs on 127.0.0.1
+# with scratch state; set FASTCONNECT_E2E_DIR to choose where run dirs are created.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BASE="${FASTCONNECT_E2E_DIR:-${TMPDIR:-/tmp}/fastconnect-e2e}"
+mkdir -p "$BASE"
+WORK="$(mktemp -d "$BASE/run.XXXXXX")"
+BIN="$WORK/fastconnect"
+ADMIN="e2e-admin-token-0123456789abcdef"
+PIDS=()
+PASS_COUNT=0
+
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  exec 2>/dev/null
+  local pid
+  if [ "${#PIDS[@]}" -gt 0 ]; then
+    for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+    sleep 0.1
+    for pid in "${PIDS[@]}"; do kill -9 "$pid" 2>/dev/null || true; done
+  fi
+  wait 2>/dev/null || true
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+pass() { PASS_COUNT=$((PASS_COUNT + 1)); echo "PASS: $*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
+perm() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"; }
+fragment_of() { local u="$1"; printf '%s' "${u#*#}"; }
+decode_code() {
+  python3 - "$1" <<'PY'
+import base64, json, sys
+s = sys.argv[1]
+s += "=" * (-len(s) % 4)
+print(json.loads(base64.urlsafe_b64decode(s.encode()))["code"])
+PY
+}
+
+echo "work dir: $WORK"
+
+# Build the real binary into scratch.
+(cd "$ROOT" && CGO_ENABLED=0 go build -o "$BIN" ./cmd/fastconnect) || fail "go build"
+[ -x "$BIN" ] || fail "binary was not built"
+pass "built cmd/fastconnect into scratch"
+
+# Fresh target file on the environment side, served by a real loopback HTTP server.
+mkdir -p "$WORK/www" "$WORK/hub"
+MARKER="fastconnect-e2e-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+printf 'unique payload marker: %s\n' "$MARKER" > "$WORK/www/index.txt"
+python3 - "$WORK/www/big.bin" <<'PY'
+import sys
+block = bytes(range(256)) * 256
+with open(sys.argv[1], "wb") as f:
+    for _ in range(128):
+        f.write(block)
+PY
+
+HUB_PORT="$(free_port)"
+HUB="http://127.0.0.1:$HUB_PORT"
+wait_health() {
+  local i=0
+  while [ "$i" -lt 100 ]; do
+    if [ "$(curl -fsS --max-time 1 "$HUB/healthz" 2>/dev/null || true)" = "ok" ]; then return 0; fi
+    i=$((i + 1))
+    sleep 0.1
+  done
+  return 1
+}
+
+"$BIN" hub --listen "127.0.0.1:$HUB_PORT" --state "$WORK/hub" --admin-token "$ADMIN" >"$WORK/hub1.out" 2>"$WORK/hub1.log" &
+HUB_PID=$!
+PIDS+=("$HUB_PID")
+wait_health || { cat "$WORK/hub1.log" >&2; fail "hub did not become healthy"; }
+pass "hub started on loopback plain HTTP and /healthz answered ok"
+
+# Admin: add-environment, invite shape, one-time code lives in the fragment.
+if ! ADD_ENVIRONMENT_OUT="$("$BIN" add-environment dev --hub "$HUB" --admin "$ADMIN" 2>"$WORK/addenvironment.err")"; then
+  cat "$WORK/addenvironment.err" >&2
+  fail "add-environment dev failed"
+fi
+ENVIRONMENT_INVITE="$(printf '%s\n' "$ADD_ENVIRONMENT_OUT" | awk '/^invite: /{print $2; exit}')"
+[ -n "$ENVIRONMENT_INVITE" ] || fail "add-environment printed no invite URL"
+[ "${ENVIRONMENT_INVITE%%#*}" = "$HUB/join" ] || fail "invite prefix is not the hub origin plus /join"
+ENVIRONMENT_CODE="$(decode_code "$(fragment_of "$ENVIRONMENT_INVITE")")"
+printf '%s\n' "$ADD_ENVIRONMENT_OUT" | grep -Fq "fastconnect environment '$ENVIRONMENT_INVITE'" || fail "add-environment did not print the paste command"
+if printf '%s\n' "$ADD_ENVIRONMENT_OUT" | grep -Fq "$ADMIN"; then fail "add-environment printed the admin token"; fi
+if [ -e "$WORK/hub/hub.json" ] && grep -Fq "$ENVIRONMENT_CODE" "$WORK/hub/hub.json"; then fail "raw invite code reached hub.json"; fi
+pass "add-environment printed a one-time invite URL with the code only in the fragment and the exact environment command"
+
+# Environment enrolls and runs in the foreground.
+"$BIN" environment "$ENVIRONMENT_INVITE" --state "$WORK/environment" >"$WORK/environment1.out" 2>"$WORK/environment1.log" &
+ENVIRONMENT_PID=$!
+PIDS+=("$ENVIRONMENT_PID")
+wait_file() {
+  local f="$1" i=0
+  while [ "$i" -lt 100 ]; do
+    [ -f "$f" ] && return 0
+    i=$((i + 1))
+    sleep 0.1
+  done
+  return 1
+}
+wait_file "$WORK/environment/config.json" || { cat "$WORK/environment1.log" >&2; fail "environment did not enroll"; }
+
+# Admin: add-client using FASTCONNECT_ADMIN_TOKEN from the environment, then login.
+if ! ADD_CLIENT_OUT="$(FASTCONNECT_ADMIN_TOKEN="$ADMIN" "$BIN" add-client me --hub "$HUB" 2>"$WORK/addclient.err")"; then
+  cat "$WORK/addclient.err" >&2
+  fail "add-client me failed"
+fi
+CLIENT_INVITE="$(printf '%s\n' "$ADD_CLIENT_OUT" | awk '/^invite: /{print $2; exit}')"
+[ -n "$CLIENT_INVITE" ] || fail "add-client printed no invite URL"
+CLIENT_CODE="$(decode_code "$(fragment_of "$CLIENT_INVITE")")"
+printf '%s\n' "$ADD_CLIENT_OUT" | grep -Fq "fastconnect login '$CLIENT_INVITE'" || fail "add-client did not print the paste command"
+if ! "$BIN" login "$CLIENT_INVITE" --state "$WORK/client" >"$WORK/login.out" 2>"$WORK/login.err"; then
+  cat "$WORK/login.err" >&2
+  fail "login failed"
+fi
+pass "environment enrolled and client logged in with one-time invites"
+
+for f in "$WORK/hub/hub.json" "$WORK/environment/config.json" "$WORK/environment/identity.pem" "$WORK/client/config.json" "$WORK/client/identity.pem"; do
+  [ "$(perm "$f")" = "600" ] || fail "$f is mode $(perm "$f"), want 600"
+done
+pass "hub state, environment config, client config and both private identities are stored 0600"
+
+wait_environments() {
+  local want="$1" i=0
+  while [ "$i" -lt 150 ]; do
+    ENVIRONMENTS_NOW="$("$BIN" environments --state "$WORK/client" 2>/dev/null || true)"
+    if printf '%s\n' "$ENVIRONMENTS_NOW" | awk -v want="$want" '$1=="dev" && $2==want && length($3)==16 {ok=1} END{exit !ok}'; then return 0; fi
+    i=$((i + 1))
+    sleep 0.1
+  done
+  return 1
+}
+wait_environments online || { echo "$ENVIRONMENTS_NOW" >&2; cat "$WORK/environment1.log" "$WORK/hub1.log" >&2; fail "environments never showed dev online"; }
+ENVIRONMENTS_OUT="$ENVIRONMENTS_NOW"
+pass "environments shows dev online with a 16-hex fingerprint prefix"
+
+# Real loopback HTTP target on the environment side.
+REMOTE_PORT="$(free_port)"
+python3 -m http.server "$REMOTE_PORT" --bind 127.0.0.1 --directory "$WORK/www" >"$WORK/http.log" 2>&1 &
+HTTP_PID=$!
+PIDS+=("$HTTP_PID")
+TARGET_OK=0
+for _ in $(seq 1 50); do
+  if curl -fsS --max-time 1 "http://127.0.0.1:$REMOTE_PORT/index.txt" -o "$WORK/target-check.txt" 2>/dev/null && cmp -s "$WORK/www/index.txt" "$WORK/target-check.txt"; then
+    TARGET_OK=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$TARGET_OK" = 1 ] || { cat "$WORK/http.log" >&2; fail "target HTTP server did not start"; }
+
+LOCAL_PORT="$(free_port)"
+"$BIN" forward dev "$LOCAL_PORT:$REMOTE_PORT" --state "$WORK/client" >"$WORK/forward1.out" 2>"$WORK/forward1.log" &
+FWD_PID=$!
+PIDS+=("$FWD_PID")
+wait_listen() {
+  local f="$1" port="$2" i=0
+  while [ "$i" -lt 100 ]; do
+    if grep -Fq "listen: http://127.0.0.1:$port" "$f" 2>/dev/null; then return 0; fi
+    i=$((i + 1))
+    sleep 0.1
+  done
+  return 1
+}
+wait_listen "$WORK/forward1.out" "$LOCAL_PORT" || { cat "$WORK/forward1.log" >&2; fail "forward did not print its listen URL"; }
+grep -Fxq "listen: http://127.0.0.1:$LOCAL_PORT" "$WORK/forward1.out" || fail "forward listen URL is not on 127.0.0.1:$LOCAL_PORT"
+pass "forward printed http://127.0.0.1:$LOCAL_PORT and is listening there"
+
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/got-index.txt" 2>"$WORK/curl1.err"; then
+  cat "$WORK/curl1.err" "$WORK/forward1.log" "$WORK/environment1.log" "$WORK/hub1.log" >&2
+  fail "curl through forward failed"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-index.txt" || fail "forwarded body differs from target file"
+grep -Fq "$MARKER" "$WORK/got-index.txt" || fail "forwarded body lacks the unique marker"
+pass "curl through forward returned the exact target body with the unique marker"
+
+[ -f "$WORK/client/pins.json" ] || fail "forward did not create pins.json on first use"
+[ "$(perm "$WORK/client/pins.json")" = "600" ] || fail "pins.json is not 0600"
+PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
+LISTED_PREFIX="$(printf '%s\n' "$ENVIRONMENTS_OUT" | awk '$1=="dev"{print $3}')"
+[ "${#PIN}" -eq 64 ] || fail "stored pin has wrong length"
+[ "${PIN:0:16}" = "$LISTED_PREFIX" ] || fail "stored pin does not match the hub-listed prefix"
+pass "client pinned the environment fingerprint from the hub listing on first successful handshake"
+
+for _ in $(seq 1 50); do
+  if grep -Eq "session close environment=dev port=$REMOTE_PORT client_to_environment=[1-9][0-9]* environment_to_client=[1-9][0-9]*" "$WORK/hub1.log"; then break; fi
+  sleep 0.1
+done
+grep -Eq "session open environment=dev port=$REMOTE_PORT" "$WORK/hub1.log" || fail "hub did not log session open with environment, port"
+grep -Eq "session close environment=dev port=$REMOTE_PORT client_to_environment=[1-9][0-9]* environment_to_client=[1-9][0-9]*" "$WORK/hub1.log" || fail "hub did not log session close with byte counts"
+grep -Eq "environment online name=dev" "$WORK/hub1.log" || fail "hub did not log environment online with name"
+pass "hub logged environment online and session open/close with environment name, port and byte counts"
+
+# Two concurrent multi-megabyte transfers.
+curl -fsS --max-time 90 "http://127.0.0.1:$LOCAL_PORT/big.bin" -o "$WORK/big-a.bin" 2>"$WORK/curl-a.err" &
+CURL_A=$!
+curl -fsS --max-time 90 "http://127.0.0.1:$LOCAL_PORT/big.bin" -o "$WORK/big-b.bin" 2>"$WORK/curl-b.err" &
+CURL_B=$!
+CURL_FAIL=0
+wait "$CURL_A" || CURL_FAIL=1
+wait "$CURL_B" || CURL_FAIL=1
+if [ "$CURL_FAIL" != 0 ]; then
+  cat "$WORK/curl-a.err" "$WORK/curl-b.err" "$WORK/forward1.log" "$WORK/hub1.log" >&2
+  fail "a concurrent transfer failed"
+fi
+cmp -s "$WORK/www/big.bin" "$WORK/big-a.bin" || fail "first concurrent transfer is corrupt"
+cmp -s "$WORK/www/big.bin" "$WORK/big-b.bin" || fail "second concurrent transfer is corrupt"
+SESSION_CLOSES=0
+for _ in $(seq 1 50); do
+  SESSION_CLOSES="$(grep -c "session close environment=dev port=$REMOTE_PORT client_to_environment=" "$WORK/hub1.log" || true)"
+  [ "$SESSION_CLOSES" -ge 3 ] && break
+  sleep 0.1
+done
+[ "$SESSION_CLOSES" -ge 3 ] || fail "hub did not finish three separate relay sessions"
+pass "two concurrent 8 MiB transfers completed with identical content in separate sessions"
+
+# A fresh, unlogged client has no config.
+if "$BIN" environments --state "$WORK/fresh" >"$WORK/fresh.out" 2>"$WORK/fresh.err"; then fail "environments succeeded without login"; fi
+grep -q "not logged in" "$WORK/fresh.err" || fail "fresh environments error is not clear: $(cat "$WORK/fresh.err")"
+LOCAL_FRESH="$(free_port)"
+if "$BIN" forward dev "$LOCAL_FRESH:$REMOTE_PORT" --state "$WORK/fresh" >"$WORK/fresh-fwd.out" 2>"$WORK/fresh-fwd.err"; then fail "forward succeeded without login"; fi
+grep -q "not logged in" "$WORK/fresh-fwd.err" || fail "fresh forward error is not clear"
+pass "a fresh unlogged client is refused by both environments and forward"
+
+# Wrong device token and wrong admin token.
+cp -R "$WORK/client" "$WORK/badclient"
+python3 - "$WORK/badclient/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["token"] = "wrong-device-token-0000000000"
+json.dump(d, open(p, "w"))
+PY
+if "$BIN" environments --state "$WORK/badclient" >"$WORK/badtoken.out" 2>"$WORK/badtoken.err"; then fail "environments accepted a wrong device token"; fi
+grep -q "401" "$WORK/badtoken.err" || fail "wrong device token was not rejected with 401: $(cat "$WORK/badtoken.err")"
+if "$BIN" add-environment nope --hub "$HUB" --admin "wrong-admin-token-0000000000" >"$WORK/badadmin.out" 2>"$WORK/badadmin.err"; then fail "add-environment accepted a wrong admin token"; fi
+grep -q "401" "$WORK/badadmin.err" || fail "wrong admin token was not rejected with 401: $(cat "$WORK/badadmin.err")"
+pass "wrong device token and wrong admin token are refused with 401"
+
+# Bogus invite and invite replay.
+BOGUS_INVITE="$(python3 - "$HUB" <<'PY'
+import base64, json, sys
+code = base64.urlsafe_b64encode(b"\x01" * 32).rstrip(b"=").decode()
+body = json.dumps({"v": 1, "kind": "environment", "name": "ghost", "code": code}, separators=(",", ":")).encode()
+print(sys.argv[1] + "/join#" + base64.urlsafe_b64encode(body).rstrip(b"=").decode())
+PY
+)"
+if "$BIN" environment "$BOGUS_INVITE" --state "$WORK/bogus-env" >"$WORK/bogus.out" 2>"$WORK/bogus.err"; then fail "bogus invite enrolled an environment"; fi
+[ ! -f "$WORK/bogus-env/config.json" ] || fail "bogus invite left an environment config"
+grep -q "enrollment refused" "$WORK/bogus.err" || fail "bogus invite error is not an enrollment refusal: $(cat "$WORK/bogus.err")"
+pass "an unpaired bogus invite is refused and stores no environment config"
+
+if "$BIN" environment "$ENVIRONMENT_INVITE" --state "$WORK/environment2" >"$WORK/environment2.out" 2>"$WORK/environment2.err"; then fail "the same environment invite enrolled twice"; fi
+wait_file "$WORK/environment2/config.json" && fail "second environment enrollment wrote a config"
+grep -q "enrollment refused" "$WORK/environment2.err" || fail "replayed environment invite error unclear: $(cat "$WORK/environment2.err")"
+if "$BIN" login "$CLIENT_INVITE" --state "$WORK/client2" >"$WORK/client2.out" 2>"$WORK/client2.err"; then fail "the same client invite enrolled twice"; fi
+[ ! -f "$WORK/client2/config.json" ] || fail "second client enrollment wrote a config"
+grep -q "login refused" "$WORK/client2.err" || fail "replayed client invite error unclear: $(cat "$WORK/client2.err")"
+if "$BIN" environment "$ENVIRONMENT_INVITE" --state "$WORK/environment" >"$WORK/environment-again.out" 2>"$WORK/environment-again.err"; then fail "enrolled environment state dir accepted another invite"; fi
+grep -q "already has an environment" "$WORK/environment-again.err" || fail "enrolled state dir error unclear"
+pass "environment and client invites work once, and an enrolled environment state dir refuses another invite"
+
+# Restart the hub on the same state, with no admin token flag: it must not print one again.
+kill "$HUB_PID" 2>/dev/null || true
+wait "$HUB_PID" 2>/dev/null || true
+"$BIN" hub --listen "127.0.0.1:$HUB_PORT" --state "$WORK/hub" >"$WORK/hub2.out" 2>"$WORK/hub2.log" &
+HUB2_PID=$!
+PIDS+=("$HUB2_PID")
+wait_health || { cat "$WORK/hub2.log" >&2; fail "restarted hub did not become healthy"; }
+[ ! -s "$WORK/hub2.out" ] || fail "restarted hub printed an admin token again: $(cat "$WORK/hub2.out")"
+wait_environments online || { cat "$WORK/environment1.log" "$WORK/hub2.log" >&2; fail "environment did not reconnect after hub restart"; }
+grep -q "environment online name=dev" "$WORK/hub2.log" || fail "restarted hub did not log environment online"
+pass "hub restarted on saved state without printing a token, and the environment reconnected as online"
+
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/got-after-hub.txt" 2>"$WORK/curl-hub.err"; then
+  cat "$WORK/curl-hub.err" "$WORK/forward1.log" "$WORK/environment1.log" "$WORK/hub2.log" >&2
+  fail "forwarding failed after hub restart"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-after-hub.txt" || fail "body differs after hub restart"
+pass "forwarding through the already running forward works again after the hub restart"
+
+# Stop the environment process: it must go offline, then come back from saved config without an invite.
+kill "$ENVIRONMENT_PID" 2>/dev/null || true
+wait "$ENVIRONMENT_PID" 2>/dev/null || true
+OFFLINE_OK=0
+for _ in $(seq 1 50); do
+  if "$BIN" environments --state "$WORK/client" 2>/dev/null | awk '$1=="dev" && $2=="offline" {ok=1} END{exit !ok}'; then OFFLINE_OK=1; break; fi
+  sleep 0.1
+done
+[ "$OFFLINE_OK" = 1 ] || fail "environments did not show dev offline after the environment stopped"
+grep -q "environment offline name=dev" "$WORK/hub2.log" || fail "hub did not log environment offline"
+pass "environments shows dev offline and the hub logged it after the environment process stopped"
+
+"$BIN" environment --state "$WORK/environment" >"$WORK/environment2.out" 2>"$WORK/environment2run.log" &
+ENVIRONMENT2_PID=$!
+PIDS+=("$ENVIRONMENT2_PID")
+wait_environments online || { cat "$WORK/environment2run.log" "$WORK/hub2.log" >&2; fail "restarted environment did not come online from saved config"; }
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/got-after-environment.txt" 2>"$WORK/curl-environment.err"; then
+  cat "$WORK/curl-environment.err" "$WORK/forward1.log" "$WORK/environment2run.log" "$WORK/hub2.log" >&2
+  fail "forwarding failed after environment restart"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-after-environment.txt" || fail "body differs after environment restart"
+pass "environment restarted from saved config without an invite and forwarding works again"
+
+# A closed loopback port fails only its own session.
+CLOSED_PORT="$(free_port)"
+LOCAL2="$(free_port)"
+"$BIN" forward dev "$LOCAL2:$CLOSED_PORT" --state "$WORK/client" >"$WORK/forward2.out" 2>"$WORK/forward2.log" &
+FWD2_PID=$!
+PIDS+=("$FWD2_PID")
+wait_listen "$WORK/forward2.out" "$LOCAL2" || { cat "$WORK/forward2.log" >&2; fail "second forward did not start"; }
+if curl -fsS --max-time 15 "http://127.0.0.1:$LOCAL2/" -o "$WORK/closed.out" 2>"$WORK/closed.err"; then fail "closed target port answered"; fi
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/got-after-closed.txt" 2>/dev/null; then fail "primary forward broke after a closed-port session"; fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-after-closed.txt" || fail "primary forward body differs after closed-port session"
+wait_environments online || fail "environment went offline after a closed-port session"
+pass "a closed target port ends only its own session; the environment and other forwards keep working"
+
+# A stored pin that disagrees with the hub listing is refused loudly and never replaced.
+cp -R "$WORK/client" "$WORK/pincli"
+TAMPERED="$(printf '0%.0s' $(seq 1 64))"
+python3 - "$WORK/pincli/pins.json" "$TAMPERED" <<'PY'
+import json, sys
+p, fp = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+d["environments"]["dev"] = fp
+json.dump(d, open(p, "w"))
+PY
+LOCAL3="$(free_port)"
+"$BIN" forward dev "$LOCAL3:$REMOTE_PORT" --state "$WORK/pincli" >"$WORK/forward3.out" 2>"$WORK/forward3.log" &
+FWD3_PID=$!
+PIDS+=("$FWD3_PID")
+wait_listen "$WORK/forward3.out" "$LOCAL3" || { cat "$WORK/forward3.log" >&2; fail "pin-mismatch forward did not start"; }
+if curl -fsS --max-time 15 "http://127.0.0.1:$LOCAL3/index.txt" -o "$WORK/pin-got.txt" 2>/dev/null; then fail "session succeeded despite a mismatched stored pin"; fi
+PIN_WARN_OK=0
+for _ in $(seq 1 50); do
+  if grep -q "CERTIFICATE PIN MISMATCH" "$WORK/forward3.log" 2>/dev/null && grep -q "REFUSING this session" "$WORK/forward3.log"; then PIN_WARN_OK=1; break; fi
+  sleep 0.1
+done
+[ "$PIN_WARN_OK" = 1 ] || { cat "$WORK/forward3.log" >&2; fail "no loud pin mismatch warning was printed"; }
+AFTER_PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/pincli/pins.json")"
+[ "$AFTER_PIN" = "$TAMPERED" ] || fail "pins.json was silently rewritten after a mismatch"
+pass "a stored pin that disagrees with the hub listing is refused with a loud warning and left unchanged"
+
+# The hub never receives plaintext payloads or secrets.
+if grep -R -Fq "$MARKER" "$WORK/hub" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "payload marker appeared in hub state or logs"; fi
+pass "the unique payload marker is absent from hub state and all hub logs"
+
+ENVIRONMENT_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/environment/config.json")"
+CLIENT_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/client/config.json")"
+for secret in "$ADMIN" "$ENVIRONMENT_TOKEN" "$CLIENT_TOKEN" "$ENVIRONMENT_CODE" "$CLIENT_CODE" "wrong-device-token-0000000000" "wrong-admin-token-0000000000"; do
+  if grep -Fq -- "$secret" "$WORK/hub/hub.json" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "a plaintext secret appeared in hub state or logs"; fi
+done
+pass "hub state and logs contain no plaintext admin token, environment or device tokens, invite codes or rejected token attempts"
+
+echo "ALL E2E CHECKS PASSED ($PASS_COUNT checks)"
+echo "work dir kept for inspection: $WORK"

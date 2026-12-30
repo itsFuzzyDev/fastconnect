@@ -1,0 +1,115 @@
+# fastconnect protocol v1
+
+This is enough to write an environment agent or client in another language. An environment is the named endpoint that the agent registers on a host. The reference implementation is Go. Paths are relative to the hub origin. HTTP responses are JSON unless noted. Errors look like `{"error":"message"}`.
+
+## Values and authentication
+
+- Invite codes, admin tokens, environment tokens and device tokens are 32 random bytes encoded as unpadded base64url, 43 characters.
+- Fingerprints are lowercase hex SHA-256 of the certificate DER bytes, 64 characters.
+- Bearer credentials travel in `Authorization: Bearer TOKEN`. Browser WebSocket clients cannot set this header, so browser support is not part of v1.
+- Names are 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter or digit.
+- The hub stores only SHA-256 hex of admin tokens, environment tokens, device tokens and invite codes. Plaintext tokens are returned once.
+
+## HTTP endpoints
+
+| Method and path | Credential | Purpose |
+| --- | --- | --- |
+| `GET /healthz` | none | Returns `ok`. |
+| `GET /join` | none | Plain HTML hint for someone who opened an invite URL. The fragment never reaches the hub. |
+| `POST /v1/environments` | admin bearer | Body `{"name":"dev"}`. Creates a one-time environment invite. |
+| `POST /v1/clients` | admin bearer | Body `{"name":"me"}`. Creates a one-time device invite. |
+| `POST /v1/enroll` | invite code in body | Exchanges an environment or client invite for a bearer token. |
+| `GET /v1/environments` | device bearer | Environment list for a logged-in device. |
+| `GET /v1/environment/control` | environment bearer | WebSocket control connection, holds presence. |
+| `GET /v1/environment/data?session=ID` | environment bearer | WebSocket data connection opened by the environment after a dial command. |
+| `GET /v1/client/data?environment=NAME&port=PORT` | device bearer | WebSocket data connection opened by the device. |
+
+Invite creation returns `201` with `{"name":"dev","code":"<43 chars>","expires_at":"<RFC3339 time>"}`. The code expires after 10 minutes and is single use. Creating an invite for an already enrolled environment or client returns `409`. A bad name returns `400`.
+
+`GET /v1/environments` returns `200` with an array of `{"name":"dev","online":true,"fingerprint":"<64 hex>"}`, sorted by name. It contains no tokens. A wrong, missing or admin token returns `401`.
+
+## Enrollment
+
+`POST /v1/enroll` takes no bearer token. The one-time code is the credential.
+
+```json
+{"kind":"environment","name":"dev","code":"<43 chars>","fingerprint":"<64 hex>"}
+```
+
+- `kind` is `environment` or `client` and must match the invite, and `name` must match the invite.
+- An environment must send a valid fingerprint of its certificate. A client may send one; the reference client does, and the hub stores it.
+- On success the invite is burned and the response is `200` with `{"token":"<43 chars>"}`. For an environment the response also has `"environment":{"name":"dev","fingerprint":"<64 hex>"}`. For a client there is no `environment` field.
+- An unknown, expired, already used, wrong-kind or wrong-name invite returns `401` with the same message. A mismatched kind or name does not burn the invite, and neither does a malformed fingerprint.
+- A duplicate environment or client name, or an invite for one, returns `409`. A bad fingerprint returns `400`.
+
+The environment or client generates its Ed25519 key and self-signed certificate locally before enrolling and sends only the fingerprint. The fingerprint returned for an environment is what devices pin.
+
+## WebSockets
+
+All three are RFC 6455 text/binary WebSocket upgrades on the same HTTP listener. Authentication happens on the upgrade request. A native client sends the `Authorization` header on the upgrade. Compression is not used.
+
+### Control, environment role
+
+The environment connects to `/v1/environment/control` with its environment bearer token and keeps the socket open. Only one control connection per environment is current: a new one replaces the old, which is closed and fails its pending sessions. Presence in `GET /v1/environments` means a current control connection exists.
+
+The hub sends only text JSON messages shaped like:
+
+```json
+{"type":"dial","session":"<random id>","port":3000}
+```
+
+`port` is 1 to 65535. `session` is 16 to 64 characters from `A-Z a-z 0-9 - _`; the Go hub sends 32 random bytes as base64url. An environment should ignore unknown `type` values. The environment sends no application messages on this socket. WebSocket ping and pong frames are fine. Both sides send a ping every 15 seconds and close the socket if no pong arrives within 10 seconds. A closed control socket does not close data sessions that are already paired.
+
+### Data pairing
+
+1. The device opens `/v1/client/data?environment=NAME&port=PORT` with its device bearer token and the WebSocket upgrade headers.
+2. The hub checks the token, name, port range, that the environment exists and is online, and the concurrency limits. Failures before pairing are plain HTTP statuses: `401` bad or missing token, `400` bad name or port, `426` not a WebSocket upgrade, `404` unknown environment, `503` environment offline, `429` too many sessions. If the environment does not answer in time the hub returns `504`.
+3. The hub creates a random session id, registers it against the environment's current control connection and sends the `dial` text message.
+4. The environment opens `/v1/environment/data?session=ID` with the same environment bearer token and WebSocket upgrade headers. The session must be pending on the environment's current control connection. An unknown or expired session returns `410`.
+5. When the environment data socket arrives, the hub accepts the device's waiting upgrade with `101`. Both sockets are now paired.
+6. Each side sends binary messages only. The hub reads a whole binary message, up to 1 MiB, before it writes any of it to the other socket as one binary message, in both directions at once. It does not inspect or transform the bytes. A larger message is rejected with close status 1009 and the peer receives no part of it. A text message from a data socket is a protocol error, closed with status 1003.
+
+A WebSocket close from one side is passed on as a normal close to the other side. An error or abrupt disconnect tears down both sockets. Each session ends both sockets and releases its concurrency slot and pending entry on every path.
+
+### Inner TLS
+
+Once paired, each binary message payload is simply bytes of a TLS connection. Go uses `websocket.NetConn(ctx, conn, MessageBinary)`. Another language can treat the ordered concatenation of incoming binary messages as the read stream and may emit records as binary messages up to the hub limit.
+
+- The environment is the TLS server. It presents its self-signed Ed25519 certificate and requires a client certificate from the device, accepting any self-signed one (`RequireAnyClientCert`). It can read the device certificate fingerprint from the handshake.
+- The device is the TLS client. It presents its own self-signed certificate and verifies the environment certificate only by exact SHA-256 pin. Normal CA validation is not used.
+- Both sides require TLS 1.3.
+- Both sides offer the hybrid ML-KEM key exchanges `X25519MLKEM768`, `SecP256r1MLKEM768`, and `SecP384r1MLKEM1024`, with classical groups as fallback. The Go 1.26.2 reference build negotiates `X25519MLKEM768`. Certificates and handshake signatures still use Ed25519, so key exchange is post-quantum and authentication is not.
+- No application bytes are sent before the inner handshake completes.
+
+Pin rule for devices:
+
+- Fetch the environment's fingerprint from `GET /v1/environments`.
+- If `pins.json` already has a fingerprint for the environment and it differs from the hub listing, refuse the session before dialing and print a pin mismatch warning. Do not change the stored pin.
+- If the environment is not pinned yet, use the listed fingerprint as the expected value for this handshake. On the first successful handshake, save it under the environment name in `pins.json` with mode 0600.
+- If the certificate presented in the handshake has any other fingerprint, the handshake must fail, the session is refused with a loud warning, and nothing is saved. Never silently re-pin.
+
+After the handshake the environment dials TCP `127.0.0.1:PORT` only, never another host. If that dial fails, it closes the inner TLS connection and the data WebSocket for that session only; the control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. Errors close both sides.
+
+## Limits and timeouts
+
+| Item | Value |
+| --- | --- |
+| Invite lifetime | 10 minutes, one use |
+| Control connections per environment | 1 current, a new one replaces the old |
+| Concurrent sessions per environment, per device | 32 each |
+| Wait for the environment data socket after dial | 10 seconds |
+| Control heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both hub and environment send pings |
+| Data heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both environment and device send pings |
+| Data WebSocket message at the hub | 1 MiB |
+| Control WebSocket message at the hub | 4096 bytes |
+| HTTP JSON request body | 4096 bytes |
+| Ports | 1 to 65535; local forward port 0 picks a free port |
+| Hub HTTP server | 5 second header timeout, 15 second read timeout, 60 second idle timeout, 64 KiB max headers |
+
+## Local state files
+
+All are written atomically with mode 0600 in directories created mode 0700.
+
+- Hub `hub.json`: `version`, `admin_token_sha256`, `environments` and `clients` keyed by name with `name`, `token_sha256`, `fingerprint`, `created_at`, and `invites` keyed by `code_sha256` with `kind`, `name`, `code_sha256`, `expires_at`.
+- Environment `config.json`: `{"hub":"https://...","name":"dev","token":"..."}` plus `identity.pem` holding its private key and certificate.
+- Client `config.json`: same shape for the device, plus `identity.pem`, plus `pins.json`: `{"environments":{"dev":"<64 hex fingerprint>"}}`.
