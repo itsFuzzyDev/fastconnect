@@ -14,8 +14,8 @@ import (
 	"github.com/itsFuzzyDev/fastconnect/internal/invite"
 )
 
-// runAddInvite implements add-environment and add-client: it asks the hub for a
-// one-time invite and prints the link, whose code only rides in the fragment.
+// runAddInvite implements add-environment and add-client. It asks the hub for a
+// one-time invite and prints the link. The invite code stays in the URL fragment.
 func runAddInvite(kind string, args []string) error {
 	p, err := parseFlags(args, []string{"hub", "admin", "state"}, nil)
 	if err != nil {

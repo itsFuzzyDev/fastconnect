@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +15,22 @@ import (
 
 func testFingerprint(n int) string {
 	return strings.Repeat(fmt.Sprintf("%02x", n), 32)
+}
+
+// storedPins reads the on-disk JSON directly, without the code under test.
+func storedPins(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, pinsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Environments map[string]string `json:"environments"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("pins file is not the documented JSON shape: %v", err)
+	}
+	return raw.Environments
 }
 
 func TestPinStoresMergeAcrossInstances(t *testing.T) {
@@ -43,10 +61,7 @@ func TestPinStoresMergeAcrossInstances(t *testing.T) {
 	if err := second.remember("other", otherFP); err != nil {
 		t.Fatalf("second remember: %v", err)
 	}
-	environments, err := readPins(filepath.Join(dir, pinsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	environments := storedPins(t, dir)
 	if len(environments) != 2 || environments["dev"] != devFP || environments["other"] != otherFP {
 		t.Fatalf("pins after two writers: %v", environments)
 	}
@@ -57,10 +72,7 @@ func TestPinStoresMergeAcrossInstances(t *testing.T) {
 	if err := third.remember("dev", otherFP); !isPinMismatch(err) {
 		t.Fatalf("conflicting remember: got %v, want pin mismatch", err)
 	}
-	environments, err = readPins(filepath.Join(dir, pinsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	environments = storedPins(t, dir)
 	if environments["dev"] != devFP {
 		t.Fatalf("a refused remember changed the saved pin: %v", environments)
 	}
@@ -93,10 +105,7 @@ func TestPinRememberSerializesWriters(t *testing.T) {
 	for err := range errs {
 		t.Errorf("concurrent remember: %v", err)
 	}
-	environments, err := readPins(filepath.Join(dir, pinsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	environments := storedPins(t, dir)
 	if len(environments) != writers {
 		t.Fatalf("pins saved = %d, want %d: %v", len(environments), writers, environments)
 	}
@@ -104,6 +113,38 @@ func TestPinRememberSerializesWriters(t *testing.T) {
 		name := fmt.Sprintf("environment-%d", i)
 		if environments[name] != testFingerprint(i+1) {
 			t.Errorf("pin %s = %q, want %q", name, environments[name], testFingerprint(i+1))
+		}
+	}
+}
+
+func TestReadPinsRefusesInvalidFile(t *testing.T) {
+	validFP := testFingerprint(0xab)
+	cases := map[string]string{
+		"invalid JSON":          "{",
+		"wrong field type":      `{"environments":[]}`,
+		"invalid environment":   `{"environments":{"Bad_Name":"` + validFP + `"}}`,
+		"invalid fingerprint":   `{"environments":{"dev":"not-a-fingerprint"}}`,
+		"uppercase fingerprint": `{"environments":{"dev":"` + strings.ToUpper(validFP) + `"}}`,
+	}
+	for name, data := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, pinsFileName), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadPins(dir); err == nil {
+			t.Errorf("%s: loadPins accepted %s", name, data)
+		}
+	}
+}
+
+func TestPinCheckRefusesInvalidListedFingerprint(t *testing.T) {
+	p, err := loadPins(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fp := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("g", 64)} {
+		if _, _, err := p.check("dev", fp); err == nil {
+			t.Errorf("check accepted listed fingerprint %q", fp)
 		}
 	}
 }

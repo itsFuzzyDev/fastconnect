@@ -2,6 +2,9 @@
 
 **[Set up fastconnect](setup.md)** | [How it works](#the-three-roles) | [Use it](#use-it) | [Work on it](#work-on-fastconnect)
 
+> [!NOTE]
+> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. Version 1 has no revoke command. See [Current limits](#current-limits) before you rely on it.
+
 fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards a local port to a port on that environment.
 
 Use it to reach a dev server on a home computer, open an admin page that listens only on localhost, or SSH into a headless Linux box. The machines you reach do not need open inbound ports. The environment dials out to the hub.

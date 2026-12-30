@@ -6,9 +6,21 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+const testSHA256ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+func mustGenerate(t *testing.T, label string) *Identity {
+	t.Helper()
+	id, err := generate(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 func handshake(t *testing.T, serverID, clientID *Identity, pin string) (clientErr, serverErr error, serverFP string) {
 	t.Helper()
@@ -45,14 +57,8 @@ func handshake(t *testing.T, serverID, clientID *Identity, pin string) (clientEr
 }
 
 func TestPinnedHandshakeSucceedsAndIdentifiesClient(t *testing.T) {
-	server, err := generate("fastconnect-environment:test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := generate("fastconnect-client:test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	server := mustGenerate(t, "fastconnect-environment:test")
+	client := mustGenerate(t, "fastconnect-client:test")
 	cerr, serr, gotClient := handshake(t, server, client, server.Fingerprint)
 	if cerr != nil || serr != nil {
 		t.Fatalf("client=%v server=%v", cerr, serr)
@@ -63,9 +69,12 @@ func TestPinnedHandshakeSucceedsAndIdentifiesClient(t *testing.T) {
 }
 
 func TestPinMismatchIsRejected(t *testing.T) {
-	server, _ := generate("fastconnect-environment:test")
-	other, _ := generate("fastconnect-environment:other")
-	client, _ := generate("fastconnect-client:test")
+	server := mustGenerate(t, "fastconnect-environment:test")
+	other := mustGenerate(t, "fastconnect-environment:other")
+	client := mustGenerate(t, "fastconnect-client:test")
+	if server.Fingerprint == other.Fingerprint {
+		t.Fatal("two generated identities have the same fingerprint")
+	}
 	cerr, serr, _ := handshake(t, server, client, other.Fingerprint)
 	if cerr == nil {
 		t.Fatal("client accepted a server with the wrong fingerprint")
@@ -83,7 +92,7 @@ func TestPinMismatchIsRejected(t *testing.T) {
 }
 
 func TestHandshakeRequiresAClientCertificate(t *testing.T) {
-	server, _ := generate("fastconnect-environment:test")
+	server := mustGenerate(t, "fastconnect-environment:test")
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -116,14 +125,8 @@ func isHybridPQCurve(id tls.CurveID) bool {
 }
 
 func TestInnerTLSNegotiatesHybridPostQuantumKeyExchange(t *testing.T) {
-	server, err := generate("fastconnect-environment:test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := generate("fastconnect-client:test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	server := mustGenerate(t, "fastconnect-environment:test")
+	client := mustGenerate(t, "fastconnect-client:test")
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -155,8 +158,8 @@ func TestInnerTLSNegotiatesHybridPostQuantumKeyExchange(t *testing.T) {
 }
 
 func TestTLSVersionIs13(t *testing.T) {
-	server, _ := generate("fastconnect-environment:test")
-	client, _ := generate("fastconnect-client:test")
+	server := mustGenerate(t, "fastconnect-environment:test")
+	client := mustGenerate(t, "fastconnect-client:test")
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -217,14 +220,48 @@ func TestIdentityPersistsWithPrivatePermissions(t *testing.T) {
 	}
 }
 
-func TestFingerprintValidation(t *testing.T) {
-	id, _ := generate("fastconnect-client:test")
-	if !ValidFingerprint(id.Fingerprint) {
-		t.Fatalf("generated fingerprint rejected: %s", id.Fingerprint)
+func TestFingerprintMatchesPublishedSHA256Vector(t *testing.T) {
+	if got := Fingerprint([]byte("abc")); got != testSHA256ABC {
+		t.Fatalf("Fingerprint(abc) = %s, want SHA-256 test vector %s", got, testSHA256ABC)
 	}
-	for _, bad := range []string{"", "abc", id.Fingerprint + "0", "ABCDEF" + id.Fingerprint[6:]} {
-		if ValidFingerprint(bad) {
-			t.Fatalf("accepted bad fingerprint %q", bad)
+}
+
+func TestFingerprintValidation(t *testing.T) {
+	valid := []string{
+		testSHA256ABC,
+		strings.Repeat("0", 64),
+		strings.Repeat("ab", 32),
+		strings.Repeat("f", 64),
+	}
+	for _, fp := range valid {
+		if !ValidFingerprint(fp) {
+			t.Errorf("ValidFingerprint(%q) = false, want true", fp)
 		}
+	}
+	bad := map[string]string{
+		"empty":         "",
+		"short":         strings.Repeat("a", 63),
+		"long":          strings.Repeat("a", 65),
+		"uppercase":     "AB" + strings.Repeat("0", 62),
+		"non-hex":       "g" + strings.Repeat("0", 63),
+		"leading space": " " + strings.Repeat("0", 63),
+		"newline":       strings.Repeat("0", 63) + "\n",
+	}
+	for name, fp := range bad {
+		if ValidFingerprint(fp) {
+			t.Errorf("%s: ValidFingerprint(%q) = true, want false", name, fp)
+		}
+	}
+}
+
+func TestClientConfigRejectsInvalidPin(t *testing.T) {
+	client := mustGenerate(t, "fastconnect-client:test")
+	for _, pin := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("z", 64)} {
+		if _, err := client.ClientConfig(pin); err == nil {
+			t.Errorf("ClientConfig(%q) succeeded, want error", pin)
+		}
+	}
+	if _, err := client.ClientConfig(testSHA256ABC); err != nil {
+		t.Fatalf("ClientConfig rejected a valid fingerprint: %v", err)
 	}
 }

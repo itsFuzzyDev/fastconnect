@@ -2,6 +2,9 @@ package hub
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,13 +15,24 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/itsFuzzyDev/fastconnect/internal/invite"
 )
 
 const testAdmin = "test-admin-token-0123456789"
 
 var testFP = strings.Repeat("ab", 32)
+
+func sha256HexForTest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func validSecretForTest(s string) bool {
+	if len(s) != 43 || strings.ContainsAny(s, "=+/ ") {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	return err == nil && len(raw) == 32
+}
 
 type testClock struct {
 	mu sync.Mutex
@@ -110,16 +124,32 @@ func TestGeneratedAdminTokenIsShownOnceAndStoredHashed(t *testing.T) {
 	if generated == "" {
 		t.Fatal("first start without an admin token did not generate one")
 	}
-	if !h.validAdmin(generated) || h.validAdmin(generated+"x") || h.validAdmin("") {
-		t.Fatal("generated admin token does not validate as expected")
+	srv := httptest.NewServer(h.Handler())
+	if status, body := call(t, http.MethodPost, srv.URL+"/v1/environments", generated, map[string]string{"name": "first"}); status != http.StatusCreated {
+		t.Fatalf("generated admin token did not authorize a request: status %d body %s", status, body)
 	}
+	if status, _ := call(t, http.MethodPost, srv.URL+"/v1/environments", generated+"x", map[string]string{"name": "wrong-suffix"}); status != http.StatusUnauthorized {
+		t.Fatalf("changed admin token was accepted: status %d", status)
+	}
+	if status, _ := call(t, http.MethodPost, srv.URL+"/v1/environments", "", map[string]string{"name": "missing"}); status != http.StatusUnauthorized {
+		t.Fatalf("missing admin token was accepted: status %d", status)
+	}
+	srv.Close()
 	h.Close()
+
 	raw, err := os.ReadFile(filepath.Join(dir, stateFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), generated) {
 		t.Fatal("generated admin token appears in plaintext in hub.json")
+	}
+	var st state
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if want := sha256HexForTest(generated); st.AdminTokenSHA256 != want {
+		t.Fatalf("stored admin hash = %q, want independent SHA-256 %q", st.AdminTokenSHA256, want)
 	}
 	again, generatedAgain, err := Open(Options{StateDir: dir})
 	if err != nil {
@@ -129,8 +159,10 @@ func TestGeneratedAdminTokenIsShownOnceAndStoredHashed(t *testing.T) {
 	if generatedAgain != "" {
 		t.Fatal("admin token was generated or printed again on a later start")
 	}
-	if !again.validAdmin(generated) {
-		t.Fatal("stored admin hash no longer accepts the original token")
+	srvAgain := httptest.NewServer(again.Handler())
+	defer srvAgain.Close()
+	if status, body := call(t, http.MethodPost, srvAgain.URL+"/v1/environments", generated, map[string]string{"name": "second"}); status != http.StatusCreated {
+		t.Fatalf("original admin token failed after restart: status %d body %s", status, body)
 	}
 }
 
@@ -145,7 +177,7 @@ func TestInviteIsOneTimeAndOnlyHashesReachDisk(t *testing.T) {
 	srv := httptest.NewServer(h.Handler())
 	defer srv.Close()
 
-	// Wrong admin credentials get nowhere.
+	// Missing or wrong admin tokens are refused.
 	if status, _ := call(t, http.MethodPost, srv.URL+"/v1/environments", "", map[string]string{"name": "dev"}); status != http.StatusUnauthorized {
 		t.Fatalf("create without admin token: status %d", status)
 	}
@@ -157,7 +189,7 @@ func TestInviteIsOneTimeAndOnlyHashesReachDisk(t *testing.T) {
 	}
 
 	created := createInvite(t, srv.URL, testAdmin, "environment", "dev")
-	if created.Name != "dev" || !invite.ValidCode(created.Code) {
+	if created.Name != "dev" || !validSecretForTest(created.Code) {
 		t.Fatalf("unexpected invite response: %+v", created)
 	}
 	wantExpiry := clk.Now().Add(10 * time.Minute)
@@ -172,12 +204,16 @@ func TestInviteIsOneTimeAndOnlyHashesReachDisk(t *testing.T) {
 	if strings.Contains(string(before), created.Code) || strings.Contains(string(before), testAdmin) {
 		t.Fatal("invite code or admin token appears in plaintext in hub.json")
 	}
-	if info, err := os.Stat(statePath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("hub.json mode: %v, %v", info.Mode().Perm(), err)
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("hub.json mode = %o, want 600", info.Mode().Perm())
 	}
 
 	enrollBody := map[string]string{"kind": "environment", "name": "dev", "code": created.Code, "fingerprint": testFP}
-	// A mismatched kind or name must not burn the invite.
+	// A mismatched kind or name must not use up the invite.
 	if status, _ := call(t, http.MethodPost, srv.URL+"/v1/enroll", "", map[string]string{"kind": "client", "name": "dev", "code": created.Code, "fingerprint": testFP}); status != http.StatusUnauthorized {
 		t.Fatalf("enroll with wrong kind: status %d", status)
 	}
@@ -192,8 +228,8 @@ func TestInviteIsOneTimeAndOnlyHashesReachDisk(t *testing.T) {
 	if err := json.Unmarshal(body, &enrolled); err != nil {
 		t.Fatal(err)
 	}
-	if len(enrolled.Token) != 43 || enrolled.Token == created.Code {
-		t.Fatalf("unexpected environment token length or reuse")
+	if !validSecretForTest(enrolled.Token) || enrolled.Token == created.Code {
+		t.Fatalf("environment token is not a fresh 32-byte secret")
 	}
 	if enrolled.Environment == nil || enrolled.Environment.Name != "dev" || enrolled.Environment.Fingerprint != testFP {
 		t.Fatalf("enroll response environment details: %+v", enrolled.Environment)
@@ -239,11 +275,15 @@ func TestInviteIsOneTimeAndOnlyHashesReachDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, ok := st.Environments["dev"]
-	if !ok || rec.TokenSHA256 != hashSecret(enrolled.Token) || rec.TokenSHA256 == enrolled.Token || len(st.Invites) != 0 {
-		t.Fatalf("stored environment record or invite burn is wrong: %+v invites=%d", rec, len(st.Invites))
+	if want := sha256HexForTest(enrolled.Token); !ok || rec.TokenSHA256 != want || len(st.Invites) != 0 {
+		t.Fatalf("stored environment record or invite removal is wrong: %+v invites=%d, want token hash %s", rec, len(st.Invites), want)
 	}
-	if info, err := os.Stat(statePath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("hub.json mode after enroll: %v, %v", info.Mode().Perm(), err)
+	afterInfo, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("hub.json mode after enroll = %o, want 600", afterInfo.Mode().Perm())
 	}
 }
 
@@ -306,10 +346,56 @@ func TestInviteExpires(t *testing.T) {
 	if status, resp := call(t, http.MethodPost, srv.URL+"/v1/enroll", "", body); status != http.StatusOK {
 		t.Fatalf("valid invite was rejected: status %d body %s", status, resp)
 	}
-	// Even a clock that later moves backwards cannot revive a burned or expired code.
+	// Moving the clock backwards cannot make an expired or used code work again.
 	clk.Add(-time.Hour)
-	body["code"] = first.Code
-	if status, _ := call(t, http.MethodPost, srv.URL+"/v1/enroll", "", body); status != http.StatusUnauthorized {
-		t.Fatalf("expired invite accepted after clock moved backwards: status %d", status)
+	for name, code := range map[string]string{"expired": first.Code, "used": second.Code} {
+		body["code"] = code
+		if status, _ := call(t, http.MethodPost, srv.URL+"/v1/enroll", "", body); status != http.StatusUnauthorized {
+			t.Fatalf("%s invite accepted after clock moved backwards: status %d", name, status)
+		}
+	}
+}
+
+func TestEnvironmentListIsSortedAndKeepsEachFingerprint(t *testing.T) {
+	h, _, _ := openTestHub(t, testAdmin)
+	srv := httptest.NewServer(h.Handler())
+	defer srv.Close()
+	want := []environmentListEntry{
+		{Name: "alpha", Fingerprint: strings.Repeat("0b", 32)},
+		{Name: "mike", Fingerprint: strings.Repeat("0c", 32)},
+		{Name: "zulu", Fingerprint: strings.Repeat("0d", 32)},
+	}
+	for _, i := range []int{2, 0, 1} {
+		e := want[i]
+		inv := createInvite(t, srv.URL, testAdmin, "environment", e.Name)
+		status, body := call(t, http.MethodPost, srv.URL+"/v1/enroll", "", map[string]string{"kind": "environment", "name": e.Name, "code": inv.Code, "fingerprint": e.Fingerprint})
+		if status != http.StatusOK {
+			t.Fatalf("enroll %s: status %d body %s", e.Name, status, body)
+		}
+	}
+	clientInvite := createInvite(t, srv.URL, testAdmin, "client", "reader")
+	status, body := call(t, http.MethodPost, srv.URL+"/v1/enroll", "", map[string]string{"kind": "client", "name": "reader", "code": clientInvite.Code})
+	if status != http.StatusOK {
+		t.Fatalf("enroll client: status %d body %s", status, body)
+	}
+	var enrolled enrollResponse
+	if err := json.Unmarshal(body, &enrolled); err != nil {
+		t.Fatal(err)
+	}
+	status, body = call(t, http.MethodGet, srv.URL+"/v1/environments", enrolled.Token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("list environments: status %d body %s", status, body)
+	}
+	var got []environmentListEntry
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("listed %d environments, want %d: %s", len(got), len(want), body)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry %d = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

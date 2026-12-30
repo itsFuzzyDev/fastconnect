@@ -21,8 +21,11 @@ import (
 	"github.com/itsFuzzyDev/fastconnect/internal/fsutil"
 )
 
+// FileName is the name of the identity file in a state directory.
 const FileName = "identity.pem"
 
+// Identity holds an Ed25519 key pair, its self-signed certificate and the
+// certificate's fingerprint.
 type Identity struct {
 	Cert        tls.Certificate
 	Fingerprint string
@@ -34,6 +37,7 @@ type PinMismatchError struct {
 	Want string
 }
 
+// Error reports the expected and received fingerprints.
 func (e *PinMismatchError) Error() string {
 	return fmt.Sprintf("environment certificate fingerprint mismatch: got %s, want %s", e.Got, e.Want)
 }
@@ -44,6 +48,7 @@ func Fingerprint(certDER []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ValidFingerprint reports whether fp is 64 lowercase hex characters.
 func ValidFingerprint(fp string) bool {
 	if len(fp) != 64 || strings.ToLower(fp) != fp {
 		return false

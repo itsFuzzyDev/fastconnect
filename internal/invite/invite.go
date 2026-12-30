@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	// KindEnvironment and KindClient are the two invite kinds.
 	KindEnvironment = "environment"
 	KindClient      = "client"
 
