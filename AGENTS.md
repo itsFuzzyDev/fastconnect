@@ -1,0 +1,72 @@
+# Agent guide
+
+Instructions for coding agents that change this repository. If you are only deploying fastconnect, read [setup.md](setup.md) instead.
+
+## What this repository is
+
+fastconnect is an open-source connection hub built from one Go binary. The same binary runs as three roles:
+
+- `hub`: a small relay on a public address. It pairs clients and environments and copies ciphertext. It also serves the auth API and gives out one-time invites.
+- `environment`: an agent on a machine you want to reach. It dials out to the hub and connects to `127.0.0.1:PORT` services on that machine.
+- client commands on your computer: `login`, `environments`, and `forward` reach an environment through the hub.
+
+Use `environment` for the named endpoint and `host` for the machine. Never bring back `box` or `boxes` as public names. `fastuse` is the old name; the project is `fastconnect`.
+
+The project is deliberately small. Use the standard library and the existing WebSocket dependency first. Add a dependency or abstraction only when the task needs it. Prefer deleting code to adding it. Keep changes in small, tested slices.
+
+## Where things live
+
+- `cmd/fastconnect/`: CLI entry, hub command, environment agent, client commands, invites, state paths.
+- `internal/hub/`: HTTP and WebSocket handlers, pairing, auth, invite state, hub storage.
+- `internal/identity/`: Ed25519 identities, certificate fingerprints, pinned TLS, post-quantum TLS preferences.
+- `internal/invite/`: invite names, URL fragments, hub origin checks.
+- `internal/tunnel/`: WebSocket dialing, relay copies, heartbeat.
+- `internal/fsutil/`: atomic file reads and writes.
+- `scripts/build.sh`: cross-compiles into gitignored `dist/`.
+- `scripts/e2e.sh`: builds the real binary and exercises the full flow on loopback.
+- `scripts/install.sh`: installs the Linux systemd services. `--dry-run` prints the plan and unit files.
+- `README.md`: overview and usage for people.
+- `setup.md`: short setup start page with links to each role.
+- `setup/hub.md`, `setup/environment.md`, `setup/computer.md`: deployment pages for people. Optional platforms and home-hub paths stay inside `<details>` blocks.
+- `setup/agent.md`: copy-paste prompt that sends a setup agent through the guide.
+- `PROTOCOL.md`: wire format, roles, TLS, state, and limits.
+
+## Commands to run
+
+From the repository root:
+
+```sh
+gofmt -l .
+go vet ./...
+CGO_ENABLED=0 go test -count=1 ./...
+./scripts/e2e.sh
+./scripts/build.sh
+```
+
+For a race check, run `go test -race -count=1 ./...`. Set `FASTCONNECT_E2E_DIR` to a scratch directory outside the repository when you want to keep the end-to-end run directory for inspection. `scripts/e2e.sh` needs `python3` and `curl`.
+
+Installer checks that do not change the machine:
+
+```sh
+bash -n scripts/install.sh
+./scripts/install.sh --dry-run hub
+FASTCONNECT_USER=ubuntu FASTCONNECT_TARGET_HOME=/home/ubuntu ./scripts/install.sh --dry-run environment 'https://hub.example.com/join#example'
+```
+
+A real `scripts/install.sh` run requires root on Linux with systemd and changes `/usr/local/bin`, `/etc/fastconnect`, `/var/lib/fastconnect`, and systemd units. Do not run it on a shared machine or on macOS. The dry-run was checked on macOS. A real systemd install has not yet been tested.
+
+## Platform facts
+
+- Prebuilt targets are `darwin/arm64`, `linux/amd64`, and `linux/arm64`. `darwin/amd64` builds, but Windows fails because `cmd/fastconnect/client.go` uses Unix `syscall.Flock`.
+- Do not claim Windows or Intel Mac support without adding a build and testing it. Do not claim launchd or Windows service support; only the Linux systemd installer exists.
+- Do not say a real VPS or two-machine run was tested. Tests run on one Mac over loopback.
+- `crypto/tls` in Go 1.26 does not configure TLS 1.3 record ciphers or expose ML-DSA. Key exchange is hybrid ML-KEM. Signatures remain Ed25519 or public-CA RSA/ECDSA. Do not describe the whole stack as post-quantum.
+
+## Rules for changes
+
+- The hub must stay blind to payloads and plaintext secrets. Never log tokens, invite URLs, private keys, or payload contents. Tests check hub state and logs for leaked markers and secrets.
+- Environment and client secrets are files with mode `0600`. Use `internal/fsutil` for atomic writes. The hub stores hashes of tokens and invite codes. Invite codes live in the URL fragment so they stay out of HTTP request paths.
+- New auth, protocol, or storage behavior needs a test that fails without the fix. `scripts/e2e.sh` should cover user-visible flows through the real binary. Run the full suite before saying it works.
+- Keep docs and comments in plain English. Short sentences, active voice, no em dashes or curly quotes. Do not use promotional words.
+- Keep CLI help, `README.md`, the `setup.md` pages, and `PROTOCOL.md` aligned when flags or behavior change. The [agent prompt](setup/agent.md) must only tell an agent to run commands that exist. Keep GitHub Markdown plain: no raw `<style>` or scripts, and test relative links when pages move.
+- Leave commits, pushes, tags, releases, and repository visibility changes to the maintainer unless the task asks for them.

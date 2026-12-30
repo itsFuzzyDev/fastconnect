@@ -325,7 +325,7 @@ cmp -s "$WORK/www/index.txt" "$WORK/got-after-closed.txt" || fail "primary forwa
 wait_environments online || fail "environment went offline after a closed-port session"
 pass "a closed target port ends only its own session; the environment and other forwards keep working"
 
-# A stored pin that disagrees with the hub listing is refused loudly and never replaced.
+# A stored pin that disagrees with the hub listing is refused and never replaced.
 cp -R "$WORK/client" "$WORK/pincli"
 TAMPERED="$(printf '0%.0s' $(seq 1 64))"
 python3 - "$WORK/pincli/pins.json" "$TAMPERED" <<'PY'
@@ -346,10 +346,10 @@ for _ in $(seq 1 50); do
   if grep -q "CERTIFICATE PIN MISMATCH" "$WORK/forward3.log" 2>/dev/null && grep -q "REFUSING this session" "$WORK/forward3.log"; then PIN_WARN_OK=1; break; fi
   sleep 0.1
 done
-[ "$PIN_WARN_OK" = 1 ] || { cat "$WORK/forward3.log" >&2; fail "no loud pin mismatch warning was printed"; }
+[ "$PIN_WARN_OK" = 1 ] || { cat "$WORK/forward3.log" >&2; fail "no clear pin mismatch warning was printed"; }
 AFTER_PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/pincli/pins.json")"
 [ "$AFTER_PIN" = "$TAMPERED" ] || fail "pins.json was silently rewritten after a mismatch"
-pass "a stored pin that disagrees with the hub listing is refused with a loud warning and left unchanged"
+pass "a stored pin that disagrees with the hub listing is refused with a clear warning and left unchanged"
 
 # The installer enrolls first, then starts the service from saved config.
 if ! QUICK_ADD="$("$BIN" add-environment quick --hub "$HUB" --admin "$ADMIN" 2>"$WORK/quick-add.err")"; then

@@ -283,7 +283,7 @@ service_failed() {
 dry_run_hub() {
   echo "Dry run: no changes will be made."
   print_binary_plan
-  echo "user: ensure system user $HUB_USER exists. If missing, run: useradd --system --home-dir $HUB_HOME --create-home --shell /usr/sbin/nologin $HUB_USER"
+  echo "user: make sure system user $HUB_USER exists. If missing, run: useradd --system --home-dir $HUB_HOME --create-home --shell /usr/sbin/nologin $HUB_USER"
   echo "directory: $HUB_HOME (owner $HUB_USER:$HUB_GROUP, mode 0700)"
   echo "directory: $HUB_STATE (owner $HUB_USER:$HUB_GROUP, mode 0700)"
   echo "directory: $HUB_ENV_DIR (owner root:$HUB_GROUP, mode 0750)"
