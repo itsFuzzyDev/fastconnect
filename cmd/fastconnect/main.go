@@ -1,0 +1,137 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const usageText = `fastconnect relays TCP connections to services on your own environments through a hub.
+
+Usage:
+  fastconnect hub [--listen :8787] [--tls-cert FILE --tls-key FILE] [--state DIR] [--admin-token TOKEN] [--insecure]
+  fastconnect add-environment NAME --hub URL [--admin TOKEN]
+  fastconnect add-client NAME --hub URL [--admin TOKEN]
+  fastconnect environment '<invite>' [--state DIR]
+  fastconnect environment [--state DIR]
+  fastconnect login '<invite>' [--state DIR]
+  fastconnect environments [--state DIR]
+  fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
+
+Environment:
+  FASTCONNECT_ADMIN_TOKEN  used by add-environment and add-client when --admin is not given
+  FASTCONNECT_HOME         replaces ~/.config/fastconnect as the parent of hub, environment and client state dirs
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usageText)
+		os.Exit(2)
+	}
+	if err := run(os.Args[1], os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "fastconnect: "+err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(cmd string, args []string) error {
+	switch cmd {
+	case "help", "-h", "--help":
+		fmt.Print(usageText)
+		return nil
+	case "hub":
+		return runHub(args)
+	case "add-environment":
+		return runAddInvite("environment", args)
+	case "add-client":
+		return runAddInvite("client", args)
+	case "environment":
+		return runEnvironment(args)
+	case "login":
+		return runLogin(args)
+	case "environments":
+		return runEnvironments(args)
+	case "forward":
+		return runForward(args)
+	default:
+		return fmt.Errorf("unknown command %q; run fastconnect help", cmd)
+	}
+}
+
+type parsedFlags struct {
+	pos   []string
+	vals  map[string]string
+	bools map[string]bool
+}
+
+// parseFlags accepts value flags as --name value or --name=value and boolean
+// flags as --name, interleaved with positional arguments in any order.
+func parseFlags(args []string, valueNames, boolNames []string) (*parsedFlags, error) {
+	values := map[string]bool{}
+	for _, n := range valueNames {
+		values[n] = true
+	}
+	bools := map[string]bool{}
+	for _, n := range boolNames {
+		bools[n] = true
+	}
+	p := &parsedFlags{vals: map[string]string{}, bools: map[string]bool{}}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			p.pos = append(p.pos, args[i+1:]...)
+			break
+		}
+		if len(arg) > 1 && arg[0] == '-' {
+			name := strings.TrimLeft(arg, "-")
+			value, hasValue := "", false
+			if n, v, ok := strings.Cut(name, "="); ok {
+				name, value, hasValue = n, v, true
+			}
+			switch {
+			case values[name]:
+				if !hasValue {
+					i++
+					if i >= len(args) {
+						return nil, fmt.Errorf("flag --%s needs a value", name)
+					}
+					value = args[i]
+				}
+				p.vals[name] = value
+			case bools[name]:
+				if hasValue {
+					b, err := strconv.ParseBool(value)
+					if err != nil {
+						return nil, fmt.Errorf("flag --%s needs true or false", name)
+					}
+					p.bools[name] = b
+				} else {
+					p.bools[name] = true
+				}
+			default:
+				return nil, fmt.Errorf("unknown flag %q", arg)
+			}
+			continue
+		}
+		p.pos = append(p.pos, arg)
+	}
+	return p, nil
+}
+
+// stateDir resolves --state, then FASTCONNECT_HOME/<role>, then ~/.config/fastconnect/<role>.
+func stateDir(role, flagValue string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	if home := os.Getenv("FASTCONNECT_HOME"); home != "" {
+		return filepath.Join(home, role), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", errors.New("cannot find your home directory; pass --state DIR")
+	}
+	return filepath.Join(home, ".config", "fastconnect", role), nil
+}
