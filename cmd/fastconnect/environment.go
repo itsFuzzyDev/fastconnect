@@ -25,12 +25,15 @@ import (
 )
 
 func runEnvironment(args []string) error {
-	p, err := parseFlags(args, []string{"state"}, nil)
+	p, err := parseFlags(args, []string{"state"}, []string{"enroll-only"})
 	if err != nil {
 		return err
 	}
 	if len(p.pos) > 1 {
-		return errors.New("usage: fastconnect environment [INVITE] [--state DIR]")
+		return errors.New("usage: fastconnect environment [INVITE] [--enroll-only] [--state DIR]")
+	}
+	if p.bools["enroll-only"] && len(p.pos) != 1 {
+		return errors.New("--enroll-only needs an invite")
 	}
 	dir, err := stateDir("environment", p.vals["state"])
 	if err != nil {
@@ -64,6 +67,9 @@ func runEnvironment(args []string) error {
 			return err
 		}
 		fmt.Printf("enrolled environment %q on %s\n", cfg.Name, cfg.Hub)
+		if p.bools["enroll-only"] {
+			return nil
+		}
 	} else {
 		cfg, err = loadConfig(cfgPath)
 		if errors.Is(err, os.ErrNotExist) {

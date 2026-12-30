@@ -2,6 +2,8 @@
 
 fastconnect is one Go binary that relays TCP connections from your devices to services on your own hosts. A small hub on a VPS matches devices to environments and copies ciphertext. An environment is a named fastconnect endpoint that runs on a host, such as a home server or a small VPS. Each environment and device then talk in their own pinned TLS 1.3 session, so the hub never holds the keys or sees the payloads.
 
+For the short install guide with systemd services and HTTPS, read [setup.md](setup.md). The manual steps are below.
+
 ## How a session works
 
 1. An environment dials out to the hub over a WebSocket control connection (`/v1/environment/control`) and registers with the token it got when its one-time invite was exchanged.
@@ -87,7 +89,7 @@ This protects session confidentiality against a future quantum computer. It does
 
 ## What was tested
 
-`go test ./...` covers invite encoding and name rules, one-time and expiring invites, hashed hub state, bearer separation, pinned TLS handshakes including mismatch rejection, shared pin files across forward processes, the relay message limit in both directions, the heartbeat against silent and responsive peers, and hybrid ML-KEM negotiation on the inner and outer TLS links. `scripts/e2e.sh` builds the real binary and runs it on one Mac over loopback: enroll environment and client, `environments` online state, forwarded HTTP body match, two concurrent 8 MiB transfers, pin on first use, wrong tokens, fresh unlogged client, bogus and replayed invites, hub restart with reconnect, environment restart from saved config, a closed target port, a tampered pin warning and a grep showing payload markers and plaintext secrets never reach hub state or logs. The darwin and Linux builds cross-compile from the same source. It has not yet run on a real Linux VPS or across two machines.
+`go test ./...` covers invite encoding and name rules, one-time and expiring invites, hashed hub state, bearer separation, pinned TLS handshakes including mismatch rejection, shared pin files across forward processes, the relay message limit in both directions, the heartbeat against silent and responsive peers, and hybrid ML-KEM negotiation on the inner and outer TLS links. `scripts/e2e.sh` builds the real binary and runs it on one Mac over loopback: enroll environment and client, `environments` online state, forwarded HTTP body match, two concurrent 8 MiB transfers, pin on first use, wrong tokens, fresh unlogged client, bogus and replayed invites, hub restart with reconnect, environment restart from saved config, a closed target port, a tampered pin warning and a grep showing payload markers and plaintext secrets never reach hub state or logs. The darwin and Linux builds cross-compile from the same source. `scripts/install.sh --dry-run` was checked on macOS. A real install through systemd has not yet run. The project has not yet run on a real Linux VPS or across two machines.
 
 ## License
 

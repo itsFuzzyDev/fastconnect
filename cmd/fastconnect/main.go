@@ -15,15 +15,16 @@ Usage:
   fastconnect hub [--listen :8787] [--tls-cert FILE --tls-key FILE] [--state DIR] [--admin-token TOKEN] [--insecure]
   fastconnect add-environment NAME --hub URL [--admin TOKEN]
   fastconnect add-client NAME --hub URL [--admin TOKEN]
-  fastconnect environment '<invite>' [--state DIR]
+  fastconnect environment '<invite>' [--enroll-only] [--state DIR]
   fastconnect environment [--state DIR]
   fastconnect login '<invite>' [--state DIR]
   fastconnect environments [--state DIR]
   fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
 
 Environment:
-  FASTCONNECT_ADMIN_TOKEN  used by add-environment and add-client when --admin is not given
-  FASTCONNECT_HOME         replaces ~/.config/fastconnect as the parent of hub, environment and client state dirs
+  FASTCONNECT_ADMIN_TOKEN      used by add-environment and add-client when --admin is not given
+  FASTCONNECT_HUB_ADMIN_TOKEN  used by hub when --admin-token is not given
+  FASTCONNECT_HOME             replaces ~/.config/fastconnect as the parent of hub, environment and client state dirs
 `
 
 func main() {
