@@ -69,8 +69,12 @@ func runHub(args []string) error {
 	}
 	defer ln.Close()
 
+	adminToken := p.vals["admin-token"]
+	if adminToken == "" {
+		adminToken = os.Getenv("FASTCONNECT_HUB_ADMIN_TOKEN")
+	}
 	logger := log.New(os.Stderr, "", log.LstdFlags)
-	h, generated, err := hub.Open(hub.Options{StateDir: dir, AdminToken: p.vals["admin-token"], Logger: logger})
+	h, generated, err := hub.Open(hub.Options{StateDir: dir, AdminToken: adminToken, Logger: logger})
 	if err != nil {
 		return err
 	}

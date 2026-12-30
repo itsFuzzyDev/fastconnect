@@ -74,11 +74,12 @@ wait_health() {
   return 1
 }
 
-"$BIN" hub --listen "127.0.0.1:$HUB_PORT" --state "$WORK/hub" --admin-token "$ADMIN" >"$WORK/hub1.out" 2>"$WORK/hub1.log" &
+FASTCONNECT_HUB_ADMIN_TOKEN="$ADMIN" "$BIN" hub --listen "127.0.0.1:$HUB_PORT" --state "$WORK/hub" >"$WORK/hub1.out" 2>"$WORK/hub1.log" &
 HUB_PID=$!
 PIDS+=("$HUB_PID")
 wait_health || { cat "$WORK/hub1.log" >&2; fail "hub did not become healthy"; }
-pass "hub started on loopback plain HTTP and /healthz answered ok"
+[ ! -s "$WORK/hub1.out" ] || fail "hub printed a generated admin token when the environment supplied one"
+pass "hub started on loopback plain HTTP, read its admin token from the environment, and /healthz answered ok"
 
 # Admin: add-environment, invite shape, one-time code lives in the fragment.
 if ! ADD_ENVIRONMENT_OUT="$("$BIN" add-environment dev --hub "$HUB" --admin "$ADMIN" 2>"$WORK/addenvironment.err")"; then
@@ -349,6 +350,20 @@ done
 AFTER_PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/pincli/pins.json")"
 [ "$AFTER_PIN" = "$TAMPERED" ] || fail "pins.json was silently rewritten after a mismatch"
 pass "a stored pin that disagrees with the hub listing is refused with a loud warning and left unchanged"
+
+# The installer enrolls first, then starts the service from saved config.
+if ! QUICK_ADD="$("$BIN" add-environment quick --hub "$HUB" --admin "$ADMIN" 2>"$WORK/quick-add.err")"; then
+  cat "$WORK/quick-add.err" >&2
+  fail "add-environment quick failed"
+fi
+QUICK_INVITE="$(printf '%s\n' "$QUICK_ADD" | awk '/^invite: /{print $2; exit}')"
+if ! "$BIN" environment "$QUICK_INVITE" --state "$WORK/quick" --enroll-only >"$WORK/quick.out" 2>"$WORK/quick.err"; then
+  cat "$WORK/quick.err" >&2
+  fail "environment --enroll-only failed"
+fi
+grep -Fq 'enrolled environment "quick"' "$WORK/quick.out" || fail "environment --enroll-only did not report enrollment"
+[ -f "$WORK/quick/config.json" ] || fail "environment --enroll-only saved no config"
+pass "environment --enroll-only saved its config and returned without starting the loop"
 
 # The hub never receives plaintext payloads or secrets.
 if grep -R -Fq "$MARKER" "$WORK/hub" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "payload marker appeared in hub state or logs"; fi
