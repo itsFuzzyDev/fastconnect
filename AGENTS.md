@@ -70,3 +70,16 @@ A real `scripts/install.sh` run requires root on Linux with systemd and changes 
 - Keep docs and comments in plain English. Short sentences, active voice, no em dashes or curly quotes. Do not use promotional words.
 - Keep CLI help, `README.md`, the `setup.md` pages, and `PROTOCOL.md` aligned when flags or behavior change. The [agent prompt](setup/agent.md) must only tell an agent to run commands that exist. Keep GitHub Markdown plain: no raw `<style>` or scripts, and test relative links when pages move.
 - Leave commits, pushes, tags, releases, and repository visibility changes to the maintainer unless the task asks for them.
+
+## Commits
+
+Each subject has the form `type(scope): summary`. Use lowercase for the type and the scope. For example: `fix(tunnel): keep paused data sockets through a missed pong timeout`.
+
+- Types: `feat` for new behavior, `fix` for broken behavior, `docs` for documentation only, `test` for tests only, `refactor` for code that behaves the same, `ci` for workflows, and `chore` for everything else. Do not invent other types.
+- Scopes: `hub`, `tunnel`, `identity`, `invite`, `fsutil`, `cli` for `cmd/fastconnect`, `scripts`, `docs`, `workflows`. Use the area that holds most of the change. Add a new scope only when none of these fit.
+- Write the summary in the imperative mood, in plain English. Do not end it with a period. Keep code names, function names, and file paths out of it.
+- Keep one behavior per commit. A small change or a single area gets at most 2 commits. A large change that spans several areas gets at most 4.
+- Add a body only when the subject cannot say why. Use two or three sentences: what the old code did, then what it does now. Keep code, function names, and file lists out of it.
+- End every commit message with a final line that starts `Tested:` and lists the checks that actually passed for this commit. This line is required even when the rest of the body is empty. If a check did not run, name it and give the reason. Never list a check you did not run. Command names belong only on this line.
+
+Keep the existing rule that leaves commits, pushes, tags, and releases to the maintainer unless the task asks for them. Keep the existing rule about running the full suite before saying it works.
