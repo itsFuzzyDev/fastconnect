@@ -309,7 +309,7 @@ func forwardConn(ctx context.Context, cfg savedConfig, id *identity.Identity, pi
 	sessCtx, cancelSess := context.WithCancel(ctx)
 	defer cancelSess()
 	var backpressure tunnel.Backpressure
-	go tunnel.KeepAliveData(sessCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, backpressure.Active)
+	go tunnel.KeepAliveData(sessCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, &backpressure)
 	raw := websocket.NetConn(sessCtx, ws, websocket.MessageBinary)
 	tlsCfg, err := id.ClientConfig(expected)
 	if err != nil {
