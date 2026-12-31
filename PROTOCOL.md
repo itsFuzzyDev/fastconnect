@@ -120,7 +120,7 @@ The device accepts local TCP connections on `127.0.0.1` only. The reference clie
 | Concurrent sessions per environment, per device | 32 each |
 | Wait for the environment data socket after dial | 10 seconds |
 | Control heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both hub and environment send pings |
-| Data heartbeat | Ping every 15 seconds; both environment and device send pings. A missed pong closes the socket only when no relay write is in progress. A blocked write keeps the socket open while pings continue. After the write finishes, the next missed pong closes it. A failed ping write closes the socket immediately. |
+| Data heartbeat | Ping every 15 seconds; both environment and device send pings. A missed pong closes the socket only when no relay write overlapped its wait. A write that started before the ping, started during the wait, or was still blocked at the timeout keeps the socket open while pings continue. Once backpressure clears, a later ping that misses its pong closes the socket. A failed ping write closes the socket immediately. |
 | Data WebSocket message at the hub | 1 MiB |
 | Control WebSocket message at the hub | 4096 bytes |
 | HTTP JSON request body | 4096 bytes |

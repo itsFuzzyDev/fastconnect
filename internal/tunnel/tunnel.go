@@ -56,11 +56,13 @@ func KeepAlive(ctx context.Context, conn *websocket.Conn, interval, wait time.Du
 type Backpressure struct {
 	mu     sync.Mutex
 	active int
+	writes uint64
 }
 
 func (b *Backpressure) beginWrite() {
 	b.mu.Lock()
 	b.active++
+	b.writes++
 	b.mu.Unlock()
 }
 
@@ -77,11 +79,36 @@ func (b *Backpressure) Active() bool {
 	return b.active > 0
 }
 
-// KeepAliveData sends pings on a data socket. It tolerates a missed pong while
-// stalled reports a blocked relay write, because pongs cannot be read then. A
-// failed ping write or a missed pong without backpressure closes the socket.
-// Once a blocked write finishes, the next ping must get a pong in time.
-func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration, stalled func() bool) error {
+type writeMark struct {
+	active bool
+	writes uint64
+}
+
+func (b *Backpressure) mark() writeMark {
+	if b == nil {
+		return writeMark{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return writeMark{active: b.active > 0, writes: b.writes}
+}
+
+// overlapped reports whether a relay write was active at any point from m until now.
+func (b *Backpressure) overlapped(m writeMark) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return m.active || b.active > 0 || b.writes != m.writes
+}
+
+// KeepAliveData sends pings on a data socket. It tolerates a missed pong when a
+// relay write overlapped the wait, because pongs cannot be read while a write
+// blocks. The write can start before the ping, during it, or end just before
+// the timeout. A failed ping write or a missed pong with no overlapping write
+// closes the socket. Once backpressure clears, a later ping must get a pong.
+func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration, bp *Backpressure) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -89,6 +116,7 @@ func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait tim
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			before := bp.mark()
 			pctx, cancel := context.WithTimeout(ctx, wait)
 			err := conn.Ping(pctx)
 			timedOut := errors.Is(pctx.Err(), context.DeadlineExceeded)
@@ -97,7 +125,7 @@ func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait tim
 				if ctx.Err() != nil {
 					return nil
 				}
-				if timedOut && stalled != nil && stalled() {
+				if timedOut && bp.overlapped(before) {
 					continue
 				}
 				conn.CloseNow()
