@@ -32,7 +32,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 free_port() {
   python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
 }
-perm() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"; }
+perm() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 fragment_of() { local u="$1"; printf '%s' "${u#*#}"; }
 decode_code() {
   python3 - "$1" <<'PY'
@@ -44,6 +44,19 @@ PY
 }
 
 echo "work dir: $WORK"
+
+# GNU stat prints filesystem data for -f before it fails. The probe must not mix that into its result.
+mkdir -p "$WORK/fakebin"
+cat > "$WORK/fakebin/stat" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = "-c" ]; then printf '640\n'; exit 0; fi
+printf '  File: "overlay"\n'
+exit 1
+SH
+chmod +x "$WORK/fakebin/stat"
+FAKE_PERM="$(export PATH="$WORK/fakebin:$PATH"; perm "$BIN")"
+[ "$FAKE_PERM" = "640" ] || fail "permissions probe returned mixed output: $FAKE_PERM"
+pass "permissions probe uses the GNU stat form first and ignores filesystem data it would print for -f"
 
 # Build the real binary into scratch.
 (cd "$ROOT" && CGO_ENABLED=0 go build -o "$BIN" ./cmd/fastconnect) || fail "go build"
