@@ -26,6 +26,8 @@ This is enough to write an environment agent or client in another language. An e
 | `GET /v1/environment/data?session=ID` | environment bearer | WebSocket data connection opened by the environment after a dial command. |
 | `GET /v1/client/data?environment=NAME&port=PORT` | device bearer | WebSocket data connection opened by the device. |
 
+Hub URLs use `https://` for any remote host. A plain `http://` hub URL is accepted only when its host is `localhost` (case-insensitive), an IPv4 loopback address in `127.0.0.0/8`, or the IPv6 loopback address `::1`. This applies when an invite link, admin `--hub` argument, or WebSocket target is parsed. It also applies each time a saved device or environment `config.json` loads. The check uses the literal URL host and a loopback IP parse. It does not do a DNS lookup, so other host names are refused even if they resolve to loopback. Plain HTTP on a loopback listener remains valid for local development and behind the TLS proxy.
+
 Invite creation returns `201` with `{"name":"dev","code":"<43 chars>","expires_at":"<RFC3339 time>"}`. The code expires after 10 minutes and is single use. Creating an invite for an already enrolled environment or client returns `409`. A bad name returns `400`.
 
 `GET /v1/environments` returns `200` with an array of `{"name":"dev","online":true,"fingerprint":"<64 hex>"}`, sorted by name. It contains no tokens. A wrong, missing or admin token returns `401`.

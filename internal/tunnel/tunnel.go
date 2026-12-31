@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/itsFuzzyDev/fastconnect/internal/identity"
+	"github.com/itsFuzzyDev/fastconnect/internal/invite"
 )
 
 // HandshakeTimeout bounds the outer WebSocket dial and each inner TLS handshake.
@@ -107,7 +108,11 @@ func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait tim
 }
 
 func wsURL(hubOrigin, pathAndQuery string) (string, error) {
-	u, err := url.Parse(hubOrigin)
+	origin, err := invite.ParseHubOrigin(hubOrigin)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(origin)
 	if err != nil {
 		return "", fmt.Errorf("invalid hub URL: %w", err)
 	}
@@ -116,11 +121,6 @@ func wsURL(hubOrigin, pathAndQuery string) (string, error) {
 		u.Scheme = "ws"
 	case "https":
 		u.Scheme = "wss"
-	default:
-		return "", fmt.Errorf("hub URL must start with http:// or https://")
-	}
-	if u.Host == "" {
-		return "", fmt.Errorf("hub URL has no host")
 	}
 	return u.Scheme + "://" + u.Host + pathAndQuery, nil
 }

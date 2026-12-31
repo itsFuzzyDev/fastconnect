@@ -41,6 +41,11 @@ Removal:
   forget-pin removes one saved environment pin on this device. A failed pin
   check never changes it.
 
+Hub URLs:
+  Use https:// for a remote hub. Plain http:// is accepted only for
+  localhost, a 127.0.0.0/8 address, or ::1. Saved configs with any other
+  plain http hub URL are refused when they load.
+
 Environment:
   FASTCONNECT_ADMIN_TOKEN      used by add-environment, add-client, remove-environment and remove-client when --admin is not given
   FASTCONNECT_HUB_ADMIN_TOKEN  used by hub when --admin-token is not given

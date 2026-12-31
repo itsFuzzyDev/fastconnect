@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 )
@@ -69,7 +70,7 @@ func NewSecret() (string, error) {
 }
 
 // ParseHubOrigin returns scheme://host for an http or https URL, dropping any
-// path, query or fragment.
+// path, query or fragment. Plain http is allowed only for a loopback host.
 func ParseHubOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -84,7 +85,18 @@ func ParseHubOrigin(raw string) (string, error) {
 	if u.User != nil {
 		return "", errors.New("hub URL must not contain a user name or password")
 	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return "", errors.New("plain http hub URL is allowed only for a loopback host (localhost, 127.0.0.0/8 or ::1); use https:// for a remote hub")
+	}
 	return u.Scheme + "://" + u.Host, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // New builds a validated invite for hubOrigin.
