@@ -15,6 +15,8 @@ Usage:
   fastconnect hub [--listen :8787] [--tls-cert FILE --tls-key FILE] [--state DIR] [--admin-token TOKEN] [--insecure]
   fastconnect add-environment NAME --hub URL [--admin TOKEN]
   fastconnect add-client NAME --hub URL [--admin TOKEN]
+  fastconnect remove-environment NAME --hub URL [--admin TOKEN]
+  fastconnect remove-client NAME --hub URL [--admin TOKEN]
   fastconnect environment '<invite>' [--allow-ports 22,3000] [--enroll-only] [--state DIR]
   fastconnect environment [--allow-ports 22,3000] [--state DIR]
   fastconnect environment allow FINGERPRINT [--state DIR]
@@ -24,6 +26,7 @@ Usage:
   fastconnect fingerprint [--state DIR]
   fastconnect environments [--state DIR]
   fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
+  fastconnect forget-pin ENVIRONMENT [--state DIR]
 
 Environment access:
   An environment refuses every device until you add its fingerprint. Run
@@ -32,8 +35,14 @@ Environment access:
   devices can reach every loopback port. With it, they can reach only the
   listed ports.
 
+Removal:
+  remove-client and remove-environment invalidate the credential, delete
+  unused invites for that name, close live sessions, and free the name.
+  forget-pin removes one saved environment pin on this device. A failed pin
+  check never changes it.
+
 Environment:
-  FASTCONNECT_ADMIN_TOKEN      used by add-environment and add-client when --admin is not given
+  FASTCONNECT_ADMIN_TOKEN      used by add-environment, add-client, remove-environment and remove-client when --admin is not given
   FASTCONNECT_HUB_ADMIN_TOKEN  used by hub when --admin-token is not given
   FASTCONNECT_HOME             replaces ~/.config/fastconnect as the parent of hub, environment and client state dirs
 `
@@ -60,6 +69,10 @@ func run(cmd string, args []string) error {
 		return runAddInvite("environment", args)
 	case "add-client":
 		return runAddInvite("client", args)
+	case "remove-environment":
+		return runRemove("environment", args)
+	case "remove-client":
+		return runRemove("client", args)
 	case "environment":
 		return runEnvironment(args)
 	case "login":
@@ -70,6 +83,8 @@ func run(cmd string, args []string) error {
 		return runEnvironments(args)
 	case "forward":
 		return runForward(args)
+	case "forget-pin":
+		return runForgetPin(args)
 	default:
 		return fmt.Errorf("unknown command %q; run fastconnect help", cmd)
 	}

@@ -129,6 +129,39 @@ func (p *pinStore) remember(name, fp string) error {
 	return nil
 }
 
+// forget removes one saved environment pin. Only an explicit local command
+// calls it; a mismatch never changes the pin store.
+func (p *pinStore) forget(name string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	lock, err := os.OpenFile(p.lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("lock pins: %w", err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return false, fmt.Errorf("lock pins: %w", err)
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+
+	environments, err := readPins(p.path)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := environments[name]; !ok {
+		return false, nil
+	}
+	delete(environments, name)
+	data, err := json.MarshalIndent(pinsFile{Environments: environments}, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	if err := fsutil.WriteFile(p.path, append(data, '\n'), 0o600); err != nil {
+		return false, fmt.Errorf("save pins: %w", err)
+	}
+	return true, nil
+}
+
 func warnPinMismatch(environment, expected, got, detail string) {
 	const line = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
 	fmt.Fprintln(os.Stderr)
@@ -137,7 +170,7 @@ func warnPinMismatch(environment, expected, got, detail string) {
 	fmt.Fprintf(os.Stderr, "  expected fingerprint: %s\n", expected)
 	fmt.Fprintf(os.Stderr, "  received fingerprint: %s (%s)\n", got, detail)
 	fmt.Fprintln(os.Stderr, "  REFUSING this session. The stored pin was NOT changed.")
-	fmt.Fprintln(os.Stderr, "  If the environment was legitimately re-keyed, remove its entry from pins.json by hand.")
+	fmt.Fprintf(os.Stderr, "  If the environment was legitimately re-keyed, run: fastconnect forget-pin %s\n", environment)
 	fmt.Fprintln(os.Stderr, line)
 }
 

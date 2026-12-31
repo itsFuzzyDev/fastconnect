@@ -403,13 +403,26 @@ wait_listen "$WORK/forward3.out" "$LOCAL3" || { cat "$WORK/forward3.log" >&2; fa
 if curl -fsS --max-time 15 "http://127.0.0.1:$LOCAL3/index.txt" -o "$WORK/pin-got.txt" 2>/dev/null; then fail "session succeeded despite a mismatched stored pin"; fi
 PIN_WARN_OK=0
 for _ in $(seq 1 50); do
-  if grep -q "CERTIFICATE PIN MISMATCH" "$WORK/forward3.log" 2>/dev/null && grep -q "REFUSING this session" "$WORK/forward3.log"; then PIN_WARN_OK=1; break; fi
+  if grep -q "CERTIFICATE PIN MISMATCH" "$WORK/forward3.log" 2>/dev/null && grep -q "REFUSING this session" "$WORK/forward3.log" && grep -q "fastconnect forget-pin dev" "$WORK/forward3.log"; then PIN_WARN_OK=1; break; fi
   sleep 0.1
 done
 [ "$PIN_WARN_OK" = 1 ] || { cat "$WORK/forward3.log" >&2; fail "no clear pin mismatch warning was printed"; }
 AFTER_PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/pincli/pins.json")"
 [ "$AFTER_PIN" = "$TAMPERED" ] || fail "pins.json was silently rewritten after a mismatch"
 pass "a stored pin that disagrees with the hub listing is refused with a clear warning and left unchanged"
+
+# forget-pin is explicit. The next allowed session pins the listed certificate again.
+"$BIN" forget-pin dev --state "$WORK/client" >"$WORK/forget.out" 2>"$WORK/forget.err" || { cat "$WORK/forget.err" >&2; fail "forget-pin failed"; }
+grep -Fq 'forgot pin for environment "dev"' "$WORK/forget.out" || fail "forget-pin did not report the removed pin"
+if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if "dev" in d["environments"] else 1)' "$WORK/client/pins.json"; then fail "forget-pin left the environment pin in place"; fi
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/got-after-forget.txt" 2>"$WORK/curl-forget.err"; then
+  cat "$WORK/curl-forget.err" "$WORK/forward1.log" >&2
+  fail "forward failed after an explicit forget-pin"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-after-forget.txt" || fail "body differs after explicit forget-pin"
+PIN_AGAIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
+[ "$PIN_AGAIN" = "$ACTUAL_FP" ] || fail "next session did not pin the actual environment certificate again"
+pass "forget-pin removed one saved pin explicitly and the next allowed session pinned the certificate again"
 
 # The installer enrolls first, then starts the service from saved config.
 if ! QUICK_ADD="$("$BIN" add-environment quick --hub "$HUB" --admin "$ADMIN" 2>"$WORK/quick-add.err")"; then
@@ -425,6 +438,28 @@ fi
 grep -Fq 'enrolled environment "quick"' "$WORK/quick.out" || fail "environment --enroll-only did not report enrollment"
 [ -f "$WORK/quick/config.json" ] || fail "environment --enroll-only saved no config"
 pass "environment --enroll-only saved its config and returned without starting the loop"
+
+# Hub removal commands invalidate tokens, delete unused invites, and free names.
+if ! TEMP_ADD1="$("$BIN" add-client revoke-me --hub "$HUB" --admin "$ADMIN" 2>"$WORK/temp-add1.err")"; then cat "$WORK/temp-add1.err" >&2; fail "first add-client for removal test failed"; fi
+if ! TEMP_ADD2="$("$BIN" add-client revoke-me --hub "$HUB" --admin "$ADMIN" 2>"$WORK/temp-add2.err")"; then cat "$WORK/temp-add2.err" >&2; fail "second add-client for removal test failed"; fi
+TEMP_INVITE1="$(printf '%s\n' "$TEMP_ADD1" | awk '/^invite: /{print $2; exit}')"
+TEMP_INVITE2="$(printf '%s\n' "$TEMP_ADD2" | awk '/^invite: /{print $2; exit}')"
+"$BIN" login "$TEMP_INVITE1" --state "$WORK/tempclient" >"$WORK/temp-login.out" 2>"$WORK/temp-login.err" || { cat "$WORK/temp-login.err" >&2; fail "temporary client login failed"; }
+"$BIN" environments --state "$WORK/tempclient" >/dev/null || fail "temporary client could not list before removal"
+if ! REMOVE_CLIENT_OUT="$("$BIN" remove-client revoke-me --hub "$HUB" --admin "$ADMIN" 2>"$WORK/remove-client.err")"; then cat "$WORK/remove-client.err" >&2; fail "remove-client failed"; fi
+grep -Fq 'removed client "revoke-me"' <<<"$REMOVE_CLIENT_OUT" || fail "remove-client did not report the removed name"
+if "$BIN" environments --state "$WORK/tempclient" >"$WORK/temp-after.out" 2>"$WORK/temp-after.err"; then fail "removed client token still worked"; fi
+grep -q '401' "$WORK/temp-after.err" || { cat "$WORK/temp-after.err" >&2; fail "removed client token did not get 401"; }
+if "$BIN" login "$TEMP_INVITE2" --state "$WORK/tempclient2" >"$WORK/temp-replay.out" 2>"$WORK/temp-replay.err"; then fail "unused client invite still worked after removal"; fi
+grep -q 'login refused' "$WORK/temp-replay.err" || { cat "$WORK/temp-replay.err" >&2; fail "removed unused invite was not refused at login"; }
+[ ! -f "$WORK/tempclient2/config.json" ] || fail "removed unused client invite stored a config"
+"$BIN" add-client revoke-me --hub "$HUB" --admin "$ADMIN" >"$WORK/temp-readd.out" 2>"$WORK/temp-readd.err" || { cat "$WORK/temp-readd.err" >&2; fail "remove-client did not free the name for a new invite"; }
+pass "remove-client invalidated the token, deleted an unused invite, and freed the name"
+
+if ! REMOVE_ENV_OUT="$("$BIN" remove-environment quick --hub "$HUB" --admin "$ADMIN" 2>"$WORK/remove-env.err")"; then cat "$WORK/remove-env.err" >&2; fail "remove-environment failed"; fi
+grep -Fq 'removed environment "quick"' <<<"$REMOVE_ENV_OUT" || fail "remove-environment did not report the removed name"
+"$BIN" add-environment quick --hub "$HUB" --admin "$ADMIN" >"$WORK/env-readd.out" 2>"$WORK/env-readd.err" || { cat "$WORK/env-readd.err" >&2; fail "remove-environment did not free the name for a new invite"; }
+pass "remove-environment reported removal and freed the environment name for a new invite"
 
 # The hub never receives plaintext payloads or secrets.
 if grep -R -Fq "$MARKER" "$WORK/hub" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "payload marker appeared in hub state or logs"; fi

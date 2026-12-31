@@ -18,6 +18,8 @@ This is enough to write an environment agent or client in another language. An e
 | `GET /join` | none | Plain HTML hint for someone who opened an invite URL. The fragment never reaches the hub. |
 | `POST /v1/environments` | admin bearer | Body `{"name":"dev"}`. Creates a one-time environment invite. |
 | `POST /v1/clients` | admin bearer | Body `{"name":"me"}`. Creates a one-time device invite. |
+| `DELETE /v1/environments/NAME` | admin bearer | Removes an enrolled environment and its unused invites. Returns `{"removed":"NAME"}`. |
+| `DELETE /v1/clients/NAME` | admin bearer | Removes an enrolled device and its unused invites. Returns `{"removed":"NAME"}`. |
 | `POST /v1/enroll` | invite code in body | Exchanges an environment or client invite for a bearer token. |
 | `GET /v1/environments` | device bearer | Environment list for a logged-in device. |
 | `GET /v1/environment/control` | environment bearer | WebSocket control connection, holds presence. |
@@ -27,6 +29,8 @@ This is enough to write an environment agent or client in another language. An e
 Invite creation returns `201` with `{"name":"dev","code":"<43 chars>","expires_at":"<RFC3339 time>"}`. The code expires after 10 minutes and is single use. Creating an invite for an already enrolled environment or client returns `409`. A bad name returns `400`.
 
 `GET /v1/environments` returns `200` with an array of `{"name":"dev","online":true,"fingerprint":"<64 hex>"}`, sorted by name. It contains no tokens. A wrong, missing or admin token returns `401`.
+
+Removal endpoints take an admin bearer token only. A device or environment token gets `401`. A bad name gets `400`, and a name that is not enrolled gets `404`. On success the hub deletes the record from state and deletes every invite whose kind and name match, including expired and unused invites. The old token no longer authenticates. Removing an environment closes its live control connection and every pending or paired data session for that environment. Removing a device closes every pending or paired data session for that device. Removal returns only after state is saved and the affected sockets are closed. The name is then free: a new invite can enroll it again with a new token and fingerprint. This is also the recovery path when enrollment succeeded but its response was lost.
 
 ## Enrollment
 
@@ -42,7 +46,7 @@ Invite creation returns `201` with `{"name":"dev","code":"<43 chars>","expires_a
 - An unknown, expired, already used, wrong-kind or wrong-name invite returns `401` with the same message. A mismatched kind or name does not use up the invite, and neither does a malformed fingerprint.
 - A duplicate environment or client name, or an invite for one, returns `409`. A bad fingerprint returns `400`.
 
-The environment or client generates its Ed25519 key and self-signed certificate locally before enrolling and sends only the fingerprint. The fingerprint returned for an environment is what devices pin.
+The environment or client generates its Ed25519 key and self-signed certificate locally before enrolling and sends only the fingerprint. The fingerprint returned for an environment is what devices pin. A removed name is not a duplicate when a new invite enrolls it again. Unused old invites for that name were deleted, so a fresh invite is required.
 
 ## WebSockets
 
@@ -50,7 +54,7 @@ All three are RFC 6455 text/binary WebSocket upgrades on the same HTTP listener.
 
 ### Control, environment role
 
-The environment connects to `/v1/environment/control` with its environment bearer token and keeps the socket open. Only one control connection per environment is active at a time. A new one replaces the old one. The hub closes the old connection and fails its pending sessions. Presence in `GET /v1/environments` means a current control connection exists.
+The environment connects to `/v1/environment/control` with its environment bearer token and keeps the socket open. Only one control connection per environment is active at a time. A new one replaces the old one. The hub closes the old connection and fails its pending sessions. Presence in `GET /v1/environments` means a current control connection exists. Removing the environment closes this socket immediately and its old token gets `401` on later upgrades.
 
 The hub sends only text JSON messages with this shape:
 
@@ -69,7 +73,7 @@ The hub sends only text JSON messages with this shape:
 5. When the environment data socket arrives, the hub accepts the device's waiting upgrade with `101`. Both sockets are now paired.
 6. Each side sends binary messages only. The hub reads a whole binary message, up to 1 MiB, before it writes any of it to the other socket as one binary message, in both directions at the same time. It does not inspect or transform the bytes. A larger message is rejected with close status 1009 and the peer receives no part of it. A text message from a data socket is a protocol error, closed with status 1003.
 
-A WebSocket close from one side is passed on as a normal close to the other side. An error or abrupt disconnect closes both sockets. Each session ends both sockets and releases its concurrency slot and pending entry on every path.
+A WebSocket close from one side is passed on as a normal close to the other side. An error or abrupt disconnect closes both sockets. Each session ends both sockets and releases its concurrency slot and pending entry on every path. Removing the environment or device closes its pending and paired data sockets immediately with an abrupt close, so the relay cannot pass a clean end-of-stream to a local app.
 
 ### Inner TLS
 
@@ -99,6 +103,7 @@ Pin rule for devices:
 - If `pins.json` already has a fingerprint for the environment and it differs from the hub listing, refuse the session before dialing and print a pin mismatch warning. Do not change the stored pin.
 - If the environment is not pinned yet, use the listed fingerprint as the expected value for this handshake. On the first allowed handshake, save it under the environment name in `pins.json` with mode 0600.
 - If the certificate presented in the handshake has any other fingerprint, the handshake must fail, the session is refused with a clear warning, and nothing is saved. Never silently re-pin.
+- Only the explicit local `fastconnect forget-pin ENVIRONMENT` command deletes one saved pin. A mismatch, a refused session, or a message from the hub never removes or replaces a pin. After a legitimate re-key, the operator runs `forget-pin` on each device that trusted the old certificate. The next allowed session pins the new certificate as a first-use pin.
 
 After the handshake and a status byte of `0`, the environment dials TCP `127.0.0.1:PORT` only, never another host. If that dial fails, it aborts the data WebSocket for that session only, without a clean TLS shutdown. The control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. An error aborts both sides and resets any TCP connection instead of sending a clean EOF. A reset local connection tells the local application that the session failed.
 
@@ -124,4 +129,4 @@ All are written atomically with mode 0600 in directories created mode 0700.
 
 - Hub `hub.json`: `version`, `admin_token_sha256`, `environments` and `clients` keyed by name with `name`, `token_sha256`, `fingerprint`, `created_at`, and `invites` keyed by `code_sha256` with `kind`, `name`, `code_sha256`, `expires_at`.
 - Environment `config.json`: `{"hub":"https://...","name":"dev","token":"..."}` plus `identity.pem` holding its private key and certificate, plus optional `allowed-clients.json`: `{"clients":["<64 hex fingerprint>","..."]}` sorted by fingerprint. A missing file means no client is allowed.
-- Client `config.json`: same shape for the device, plus `identity.pem`, plus `pins.json`: `{"environments":{"dev":"<64 hex fingerprint>"}}`.
+- Client `config.json`: same shape for the device, plus `identity.pem`, plus `pins.json`: `{"environments":{"dev":"<64 hex fingerprint>"}}`. Only `fastconnect forget-pin dev` removes that entry. Deleting it is never automatic.

@@ -60,7 +60,7 @@ fastconnect environment allow <fingerprint>
 fastconnect environment clients
 ```
 
-The second command lists the allowed fingerprints. The running service reads this local list for each new session. It needs no restart after you add or remove an entry. To remove access for new sessions, run `fastconnect environment remove <fingerprint>` as that same user.
+The second command lists the allowed fingerprints. The running service reads this local list for each new session. It needs no restart after you add or remove an entry. To remove access for new sessions, run `fastconnect environment remove <fingerprint>` as that same user. Removing a fingerprint blocks new sessions from that device. It leaves the environment enrolled and its hub token valid. To revoke the environment itself, use `fastconnect remove-environment` on the [hub](hub.md#remove-a-client-or-environment).
 
 The hub cannot add entries to this list. Add only fingerprints you read from your own logged-in devices.
 

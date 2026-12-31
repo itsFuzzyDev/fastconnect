@@ -73,6 +73,16 @@ If `forward` reports `access denied`, the environment does not allow this device
 > [!TIP]
 > The local listener binds to `127.0.0.1` on your computer. Other machines cannot use it. Use `--state DIR` on any command to move its state, or set `FASTCONNECT_HOME` to replace `~/.config/fastconnect`.
 
+### Forget a saved pin after a re-key
+
+Your computer saves the first environment certificate it sees. A later certificate or hub listing with another fingerprint is refused and the saved pin stays. After a legitimate environment re-key, run this on your computer only when you trust the new key:
+
+```sh
+fastconnect forget-pin my-environment
+```
+
+The next allowed session pins the new certificate. No failed check forgets a pin automatically. To remove this computer from the hub, the hub owner runs `fastconnect remove-client my-laptop --hub https://hub.example.com` on the [hub machine](hub.md#remove-a-client-or-environment).
+
 ## Use a service through the tunnel
 
 For a web app, leave `fastconnect forward my-environment 8080:3000` running in one terminal and open `http://127.0.0.1:8080` in a browser.

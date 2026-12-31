@@ -29,6 +29,8 @@ On the hub machine, run scripts/install.sh hub. Read the admin token from /etc/f
 
 The environment starts with an empty allowlist and refuses every device. After login succeeds on the [client name] computer, run fastconnect fingerprint there to print its full device fingerprint. On the environment machine, as the normal user that runs the service, run fastconnect environment allow with that fingerprint. If you cannot control the [client name] computer, give me the exact allow command to run after login. Never add a fingerprint that the hub sends. Use only the value printed on the logged-in device or a value I give you. Do not say access works until a session from [client name] reaches the intended port. An access denied error means the fingerprint is missing from the local allowlist; a port denied error means --allow-ports does not include that port.
 
+If [other info] asks to revoke a client or environment, use fastconnect remove-client or fastconnect remove-environment on the hub as the guide describes. Use fastconnect forget-pin on a client only when I ask after a legitimate re-key. Never forget a pin because a handshake failed or because the hub asked.
+
 Do not say it works until both systemd services are active and fastconnect environments shows [environment name] online. If the hub is behind NAT or CGNAT and has no usable inbound path, stop and explain my options in plain words. Do not change my network.
 ```
 
