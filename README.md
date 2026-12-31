@@ -78,7 +78,7 @@ Forward a local port on your computer to a service port on the environment loopb
 fastconnect forward my-environment 8080:3000
 ```
 
-Open `http://127.0.0.1:8080` to reach a web service on port 3000 of `my-environment`. For SSH, forward port 22 and connect with an SSH client:
+When it is ready, `forward` prints `listen: 127.0.0.1:8080`. That line gives an address for any TCP service, not a URL. Open `http://127.0.0.1:8080` to reach a web service on port 3000 of `my-environment`. For SSH, forward port 22 and connect with an SSH client:
 
 ```sh
 fastconnect forward my-environment 2222:22

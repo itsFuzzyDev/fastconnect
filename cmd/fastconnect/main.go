@@ -28,6 +28,9 @@ Usage:
   fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
   fastconnect forget-pin ENVIRONMENT [--state DIR]
 
+Forward prints listen: 127.0.0.1:PORT when ready. It is an address for any
+TCP service, not a URL.
+
 Environment access:
   An environment refuses every device until you add its fingerprint. Run
   fastconnect fingerprint on the device, then run fastconnect environment allow

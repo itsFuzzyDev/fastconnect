@@ -109,6 +109,8 @@ Pin rule for devices:
 
 After the handshake and a status byte of `0`, the environment dials only loopback on its own machine. It tries TCP `127.0.0.1:PORT` first. If that dial fails, it tries TCP `[::1]:PORT`. It never dials another address. Both addresses are fixed literals, and no value from the hub chooses a host. If both dials fail, it aborts the data WebSocket for that session only, without a clean TLS shutdown. The control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. An error aborts both sides and resets any TCP connection instead of sending a clean EOF. A reset local connection tells the local application that the session failed.
 
+The device accepts local TCP connections on `127.0.0.1` only. The reference client prints `listen: 127.0.0.1:PORT` when that listener is ready. The line is a host and port for any TCP service, not a URL, so it carries no `http://` scheme.
+
 ## Limits and timeouts
 
 | Item | Value |

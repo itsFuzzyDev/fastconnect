@@ -234,7 +234,7 @@ func runForward(args []string) error {
 	}
 	defer ln.Close()
 	actual := ln.Addr().(*net.TCPAddr).Port
-	fmt.Printf("listen: http://127.0.0.1:%d\n", actual)
+	fmt.Printf("listen: 127.0.0.1:%d\n", actual)
 
 	logger := log.New(os.Stderr, "fastconnect forward: ", log.LstdFlags)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -66,6 +66,8 @@ Pick the service you want to reach on the environment loopback. The first port i
 | Web service on environment port 3000 | `fastconnect forward my-environment 8080:3000` | Open `http://127.0.0.1:8080` |
 | SSH on the environment | `fastconnect forward my-environment 2222:22` | Run `ssh -p 2222 you@127.0.0.1` |
 
+When it is ready, `forward` prints `listen: 127.0.0.1:LOCAL_PORT`. That line is an address without a URL scheme, so the same forward works for HTTP, SSH, or another TCP service. Add `http://` only when a browser or HTTP client needs a URL. For SSH, give `ssh` the host `127.0.0.1` and the local port.
+
 Each local TCP connection gets its own session. A dropped session does not resume. A new local connection opens a new session. A refused or aborted session resets the local connection so a local app cannot mistake it for a complete transfer.
 
 If `forward` reports `access denied`, the environment does not allow this device's fingerprint. Run `fastconnect fingerprint` here and allow that value on the environment. If it reports that the port is not allowed, the environment started with `--allow-ports` and the list does not include that port. The environment owner must add it there.
