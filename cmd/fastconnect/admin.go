@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -63,6 +64,48 @@ func runAddInvite(kind string, args []string) error {
 	} else {
 		fmt.Printf("run on the device:\n  fastconnect login '%s'\n", link)
 	}
+	return nil
+}
+
+// runRemove deletes one enrolled environment or client through the hub admin API.
+func runRemove(kind string, args []string) error {
+	p, err := parseFlags(args, []string{"hub", "admin"}, nil)
+	if err != nil {
+		return err
+	}
+	command := "remove-" + kind
+	if len(p.pos) != 1 {
+		return fmt.Errorf("usage: fastconnect %s NAME --hub URL [--admin TOKEN]", command)
+	}
+	name := p.pos[0]
+	if !invite.ValidName(name) {
+		return errors.New("invalid name: use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit")
+	}
+	origin, err := invite.ParseHubOrigin(p.vals["hub"])
+	if err != nil {
+		return err
+	}
+	admin := p.vals["admin"]
+	if admin == "" {
+		admin = os.Getenv("FASTCONNECT_ADMIN_TOKEN")
+	}
+	if admin == "" {
+		return errors.New("an admin token is required: pass --admin TOKEN or set FASTCONNECT_ADMIN_TOKEN")
+	}
+	path := "/v1/environments/"
+	if kind == invite.KindClient {
+		path = "/v1/clients/"
+	}
+	var resp struct {
+		Removed string `json:"removed"`
+	}
+	if err := apiJSON(context.Background(), http.MethodDelete, origin+path+url.PathEscape(name), admin, nil, &resp); err != nil {
+		return err
+	}
+	if resp.Removed != name {
+		return fmt.Errorf("hub reported removing %q instead of %q", resp.Removed, name)
+	}
+	fmt.Printf("removed %s %q from %s\n", kind, name, origin)
 	return nil
 }
 
@@ -130,6 +173,45 @@ func runFingerprint(args []string) error {
 		return err
 	}
 	fmt.Println(id.Fingerprint)
+	return nil
+}
+
+// runForgetPin removes one saved environment pin only when the user asks.
+func runForgetPin(args []string) error {
+	p, err := parseFlags(args, []string{"state"}, nil)
+	if err != nil {
+		return err
+	}
+	if len(p.pos) != 1 {
+		return errors.New("usage: fastconnect forget-pin ENVIRONMENT [--state DIR]")
+	}
+	name := p.pos[0]
+	if !invite.ValidName(name) {
+		return fmt.Errorf("invalid environment name %q", name)
+	}
+	dir, err := stateDir("client", p.vals["state"])
+	if err != nil {
+		return err
+	}
+	if _, err := loadConfig(filepath.Join(dir, configFileName)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("not logged in: no client config in %s; run fastconnect login '<invite>' first", dir)
+		}
+		return err
+	}
+	pins, err := loadPins(dir)
+	if err != nil {
+		return err
+	}
+	removed, err := pins.forget(name)
+	if err != nil {
+		return err
+	}
+	if removed {
+		fmt.Printf("forgot pin for environment %q\n", name)
+	} else {
+		fmt.Printf("no stored pin for environment %q\n", name)
+	}
 	return nil
 }
 

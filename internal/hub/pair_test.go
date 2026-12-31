@@ -253,3 +253,63 @@ func TestPairRejectsOversizedMessage(t *testing.T) {
 		})
 	}
 }
+
+func assertWebSocketClosed(t *testing.T, label string, conn *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err == nil {
+		t.Fatalf("%s is still open after removal", label)
+	} else if ctx.Err() != nil {
+		t.Fatalf("%s did not close promptly after removal: %v", label, err)
+	}
+}
+
+func TestRemoveClientClosesLiveDataSessionImmediately(t *testing.T) {
+	rig := newRelayRig(t)
+	device, environment := rig.openSession(7200)
+	defer device.CloseNow()
+	defer environment.CloseNow()
+	base := "http" + strings.TrimPrefix(rig.wsBase, "ws")
+	status, body := call(t, http.MethodDelete, base+"/v1/clients/me", testAdmin, nil)
+	if status != http.StatusOK {
+		t.Fatalf("remove client: status %d body %s", status, body)
+	}
+	assertWebSocketClosed(t, "device data socket", device)
+	assertWebSocketClosed(t, "environment data socket", environment)
+	rig.waitIdle()
+	if status, _ := call(t, http.MethodGet, base+"/v1/environments", rig.deviceTok, nil); status != http.StatusUnauthorized {
+		t.Fatalf("removed device token still authorized: status %d", status)
+	}
+}
+
+func TestRemoveEnvironmentClosesControlAndLiveDataSession(t *testing.T) {
+	rig := newRelayRig(t)
+	device, environment := rig.openSession(7201)
+	defer device.CloseNow()
+	defer environment.CloseNow()
+	base := "http" + strings.TrimPrefix(rig.wsBase, "ws")
+	status, body := call(t, http.MethodDelete, base+"/v1/environments/dev", testAdmin, nil)
+	if status != http.StatusOK {
+		t.Fatalf("remove environment: status %d body %s", status, body)
+	}
+	assertWebSocketClosed(t, "environment control socket", rig.ctrl)
+	assertWebSocketClosed(t, "device data socket", device)
+	assertWebSocketClosed(t, "environment data socket", environment)
+	rig.waitIdle()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	conn, resp, err := websocket.Dial(ctx, rig.wsBase+"/v1/environment/control", &websocket.DialOptions{HTTPHeader: bearerHeader(rig.environmentTok)})
+	if err == nil {
+		conn.CloseNow()
+		t.Fatal("removed environment token still accepted on control socket")
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("removed environment control status = %v, err=%v, want 401", resp, err)
+	}
+	resp.Body.Close()
+	if status, body := call(t, http.MethodGet, base+"/v1/environments", rig.deviceTok, nil); status != http.StatusOK || strings.TrimSpace(string(body)) != "[]" {
+		t.Fatalf("device list after environment removal: status %d body %s, want empty array", status, body)
+	}
+}

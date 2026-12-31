@@ -35,12 +35,16 @@ const (
 )
 
 var (
-	errInvalidInvite     = errors.New("invite code is invalid, expired, or was already used")
-	errInviteExpired     = errors.New("invite code has expired")
-	errEnvironmentExists = errors.New("an environment with that name is already enrolled")
-	errClientExists      = errors.New("a client with that name is already enrolled")
-	errBadFingerprint    = errors.New("fingerprint must be 64 lowercase hex characters")
-	errControlClosed     = errors.New("environment control connection is closed")
+	errInvalidInvite       = errors.New("invite code is invalid, expired, or was already used")
+	errInviteExpired       = errors.New("invite code has expired")
+	errEnvironmentExists   = errors.New("an environment with that name is already enrolled")
+	errClientExists        = errors.New("a client with that name is already enrolled")
+	errBadFingerprint      = errors.New("fingerprint must be 64 lowercase hex characters")
+	errControlClosed       = errors.New("environment control connection is closed")
+	errEnvironmentNotFound = errors.New("unknown environment")
+	errClientNotFound      = errors.New("unknown client")
+	errTooManySessions     = errors.New("too many concurrent sessions")
+	errSessionUnavailable  = errors.New("session is no longer available")
 )
 
 type environmentRecord struct {
@@ -94,6 +98,7 @@ type Hub struct {
 	controls            map[string]*control
 	environmentSessions map[string]int
 	deviceSessions      map[string]int
+	liveSessions        map[*liveSession]struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -126,6 +131,7 @@ func Open(opts Options) (*Hub, string, error) {
 		controls:            map[string]*control{},
 		environmentSessions: map[string]int{},
 		deviceSessions:      map[string]int{},
+		liveSessions:        map[*liveSession]struct{}{},
 	}
 	if h.logger == nil {
 		h.logger = log.New(io.Discard, "", 0)
@@ -335,6 +341,73 @@ func (h *Hub) enroll(req enrollRequest) (enrollResponse, error) {
 		resp.Environment = &enrollEnvironment{Name: req.Name, Fingerprint: req.Fingerprint}
 	}
 	return resp, nil
+}
+
+func (h *Hub) remove(kind, name string) error {
+	h.mu.Lock()
+	var ctrl *control
+	var droppedEnv environmentRecord
+	var droppedClient clientRecord
+	switch kind {
+	case invite.KindEnvironment:
+		rec, ok := h.st.Environments[name]
+		if !ok {
+			h.mu.Unlock()
+			return errEnvironmentNotFound
+		}
+		droppedEnv = rec
+		delete(h.st.Environments, name)
+		ctrl = h.controls[name]
+	case invite.KindClient:
+		rec, ok := h.st.Clients[name]
+		if !ok {
+			h.mu.Unlock()
+			return errClientNotFound
+		}
+		droppedClient = rec
+		delete(h.st.Clients, name)
+	default:
+		h.mu.Unlock()
+		return errors.New("unknown record kind")
+	}
+	removedInvites := map[string]inviteRecord{}
+	for key, inv := range h.st.Invites {
+		if inv.Kind == kind && inv.Name == name {
+			removedInvites[key] = inv
+			delete(h.st.Invites, key)
+		}
+	}
+	if err := h.saveLocked(); err != nil {
+		if kind == invite.KindEnvironment {
+			h.st.Environments[name] = droppedEnv
+		} else {
+			h.st.Clients[name] = droppedClient
+		}
+		for key, inv := range removedInvites {
+			h.st.Invites[key] = inv
+		}
+		h.mu.Unlock()
+		return err
+	}
+	if kind == invite.KindEnvironment && ctrl != nil {
+		delete(h.controls, name)
+	}
+	var sessions []*liveSession
+	for s := range h.liveSessions {
+		if (kind == invite.KindEnvironment && s.environment == name) || (kind == invite.KindClient && s.device == name) {
+			sessions = append(sessions, s)
+		}
+	}
+	h.mu.Unlock()
+
+	if ctrl != nil {
+		ctrl.close()
+	}
+	for _, s := range sessions {
+		s.close()
+	}
+	h.logf("%s removed name=%s", kind, name)
+	return nil
 }
 
 func (h *Hub) validAdmin(token string) bool {

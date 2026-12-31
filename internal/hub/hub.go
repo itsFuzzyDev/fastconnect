@@ -46,7 +46,9 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", h.handleHealth)
 	mux.HandleFunc("GET /join", h.handleJoin)
 	mux.HandleFunc("POST /v1/environments", h.handleCreateInvite(invite.KindEnvironment))
+	mux.HandleFunc("DELETE /v1/environments/{name}", h.handleRemove(invite.KindEnvironment))
 	mux.HandleFunc("POST /v1/clients", h.handleCreateInvite(invite.KindClient))
+	mux.HandleFunc("DELETE /v1/clients/{name}", h.handleRemove(invite.KindClient))
 	mux.HandleFunc("POST /v1/enroll", h.handleEnroll)
 	mux.HandleFunc("GET /v1/environments", h.handleListEnvironments)
 	mux.HandleFunc("GET /v1/environment/control", h.handleEnvironmentControl)
@@ -147,6 +149,32 @@ func (h *Hub) handleCreateInvite(kind string) http.HandlerFunc {
 	}
 }
 
+func (h *Hub) handleRemove(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, ok := bearerToken(r)
+		if !ok || !h.validAdmin(token) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		name := r.PathValue("name")
+		if !invite.ValidName(name) {
+			writeErr(w, http.StatusBadRequest, "invalid name: use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit")
+			return
+		}
+		if err := h.remove(kind, name); err != nil {
+			switch {
+			case errors.Is(err, errEnvironmentNotFound), errors.Is(err, errClientNotFound):
+				writeErr(w, http.StatusNotFound, err.Error())
+			default:
+				h.logf("remove %s failed: could not save hub state", kind)
+				writeErr(w, http.StatusInternalServerError, "could not save hub state")
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"removed": name})
+	}
+}
+
 func (h *Hub) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	var req enrollRequest
 	if !decodeBody(w, r, &req) {
@@ -191,29 +219,94 @@ func (h *Hub) handleListEnvironments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (h *Hub) acquire(environmentName, device string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.environmentSessions[environmentName] >= maxSessionsPerEnvironment || h.deviceSessions[device] >= maxSessionsPerDevice {
+// liveSession tracks one data session so removing its environment or device can
+// close it immediately, including while it waits for the other socket.
+type liveSession struct {
+	environment string
+	device      string
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	mu              sync.Mutex
+	closed          bool
+	client          *websocket.Conn
+	environmentConn *websocket.Conn
+}
+
+func (s *liveSession) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	cancel := s.cancel
+	client := s.client
+	environment := s.environmentConn
+	s.mu.Unlock()
+	cancel()
+	if client != nil {
+		client.CloseNow()
+	}
+	if environment != nil {
+		environment.CloseNow()
+	}
+}
+
+func (s *liveSession) attachEnvironment(conn *websocket.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
 		return false
 	}
-	h.environmentSessions[environmentName]++
-	h.deviceSessions[device]++
+	s.environmentConn = conn
 	return true
 }
 
-func (h *Hub) release(environmentName, device string) {
+func (s *liveSession) attachClient(conn *websocket.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.client = conn
+	return true
+}
+
+func (h *Hub) beginSession(environmentName, device string) (*liveSession, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if n := h.environmentSessions[environmentName] - 1; n > 0 {
-		h.environmentSessions[environmentName] = n
-	} else {
-		delete(h.environmentSessions, environmentName)
+	if _, ok := h.st.Environments[environmentName]; !ok {
+		return nil, errSessionUnavailable
 	}
-	if n := h.deviceSessions[device] - 1; n > 0 {
-		h.deviceSessions[device] = n
+	if _, ok := h.st.Clients[device]; !ok {
+		return nil, errSessionUnavailable
+	}
+	if h.environmentSessions[environmentName] >= maxSessionsPerEnvironment || h.deviceSessions[device] >= maxSessionsPerDevice {
+		return nil, errTooManySessions
+	}
+	h.environmentSessions[environmentName]++
+	h.deviceSessions[device]++
+	ctx, cancel := context.WithCancel(h.ctx)
+	s := &liveSession{environment: environmentName, device: device, ctx: ctx, cancel: cancel}
+	h.liveSessions[s] = struct{}{}
+	return s, nil
+}
+
+func (h *Hub) finishSession(s *liveSession) {
+	s.close()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.liveSessions, s)
+	if n := h.environmentSessions[s.environment] - 1; n > 0 {
+		h.environmentSessions[s.environment] = n
 	} else {
-		delete(h.deviceSessions, device)
+		delete(h.environmentSessions, s.environment)
+	}
+	if n := h.deviceSessions[s.device] - 1; n > 0 {
+		h.deviceSessions[s.device] = n
+	} else {
+		delete(h.deviceSessions, s.device)
 	}
 }
 
@@ -441,12 +534,17 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "environment offline")
 		return
 	}
-	if !h.acquire(environmentName, device) {
-		writeErr(w, http.StatusTooManyRequests, "too many concurrent sessions")
+	live, err := h.beginSession(environmentName, device)
+	if err != nil {
+		if errors.Is(err, errTooManySessions) {
+			writeErr(w, http.StatusTooManyRequests, "too many concurrent sessions")
+		} else {
+			writeErr(w, http.StatusServiceUnavailable, "session is no longer available")
+		}
 		return
 	}
-	defer h.release(environmentName, device)
-	session, err := randomSecret()
+	defer h.finishSession(live)
+	sessionID, err := randomSecret()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "could not allocate session")
 		return
@@ -462,12 +560,12 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 	}()
-	if !ctrl.addPending(session, ch) {
+	if !ctrl.addPending(sessionID, ch) {
 		writeErr(w, http.StatusServiceUnavailable, "environment offline")
 		return
 	}
-	defer ctrl.removePending(session)
-	if err := ctrl.send(controlMessage{Type: "dial", Session: session, Port: port}); err != nil {
+	defer ctrl.removePending(sessionID)
+	if err := ctrl.send(controlMessage{Type: "dial", Session: sessionID, Port: port}); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "environment offline")
 		return
 	}
@@ -484,7 +582,15 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 	case <-timer.C:
 		writeErr(w, http.StatusGatewayTimeout, "environment did not answer in time")
 		return
+	case <-live.ctx.Done():
+		writeErr(w, http.StatusServiceUnavailable, "session ended")
+		return
 	case <-r.Context().Done():
+		return
+	}
+	if !live.attachEnvironment(environmentConn) {
+		environmentConn.CloseNow()
+		writeErr(w, http.StatusServiceUnavailable, "session ended")
 		return
 	}
 	clientConn, err := websocket.Accept(w, r, nil)
@@ -493,18 +599,19 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientConn.SetReadLimit(maxDataMessageBytes)
+	if !live.attachClient(clientConn) {
+		clientConn.CloseNow()
+		return
+	}
 	h.logf("session open environment=%s port=%d", environmentName, port)
-	toEnvironment, toClient := h.pair(clientConn, environmentConn)
+	toEnvironment, toClient := h.pair(live.ctx, clientConn, environmentConn)
 	h.logf("session close environment=%s port=%d client_to_environment=%d environment_to_client=%d", environmentName, port, toEnvironment, toClient)
 }
 
 // pair copies binary messages between the client and environment sockets until either
 // side closes. A clean WebSocket close is passed on to the other side. Any
 // error closes both sockets, which unblocks both copy goroutines.
-func (h *Hub) pair(client, environment *websocket.Conn) (toEnvironment, toClient int64) {
-	ctx, cancel := context.WithCancel(h.ctx)
-	defer cancel()
-
+func (h *Hub) pair(ctx context.Context, client, environment *websocket.Conn) (toEnvironment, toClient int64) {
 	var once sync.Once
 	shutdown := func() {
 		once.Do(func() {

@@ -149,6 +149,51 @@ func TestPinCheckRefusesInvalidListedFingerprint(t *testing.T) {
 	}
 }
 
+func TestPinForgetRemovesOnlyChosenEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	p, err := loadPins(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devFP := testFingerprint(0x11)
+	otherFP := testFingerprint(0x22)
+	if err := p.remember("dev", devFP); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.remember("other", otherFP); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := p.forget("dev")
+	if err != nil || !removed {
+		t.Fatalf("forget dev: removed=%v err=%v", removed, err)
+	}
+	environments := storedPins(t, dir)
+	if len(environments) != 1 || environments["other"] != otherFP {
+		t.Fatalf("pins after forget = %v, want only other", environments)
+	}
+	info, err := os.Stat(filepath.Join(dir, pinsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("pins mode after forget = %o, want 600", info.Mode().Perm())
+	}
+	if removed, err := p.forget("dev"); err != nil || removed {
+		t.Fatalf("repeat forget: removed=%v err=%v, want no change", removed, err)
+	}
+	newFP := testFingerprint(0x33)
+	if _, pinned, err := p.check("dev", newFP); err != nil || pinned {
+		t.Fatalf("check after forget: pinned=%v err=%v, want unpinned", pinned, err)
+	}
+	if err := p.remember("dev", newFP); err != nil {
+		t.Fatalf("remember after forget: %v", err)
+	}
+	environments = storedPins(t, dir)
+	if environments["dev"] != newFP || environments["other"] != otherFP {
+		t.Fatalf("pins after new remember = %v", environments)
+	}
+}
+
 func isPinMismatch(err error) bool {
 	var mismatch *identity.PinMismatchError
 	return errors.As(err, &mismatch)

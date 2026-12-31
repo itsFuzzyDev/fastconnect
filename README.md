@@ -3,7 +3,7 @@
 **[Set up fastconnect](setup.md)** | [How it works](#the-three-roles) | [Use it](#use-it) | [Work on it](#work-on-fastconnect)
 
 > [!NOTE]
-> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. Version 1 has no hub revoke command yet. See [Current limits](#current-limits) before you rely on it.
+> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. See [Current limits](#current-limits) before you rely on it.
 
 fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards a local port to a port on that environment.
 
@@ -89,6 +89,27 @@ Each local TCP connection gets its own session. The first number is the local po
 
 By default, an allowed device can reach any port on the environment loopback. To limit access to selected ports, start the agent with `--allow-ports 22,3000`, or pass the same flag to `scripts/install.sh environment`. A request for another port is refused before the agent dials the target. A refused or aborted session resets the local connection so the local app does not mistake it for a completed transfer.
 
+### Remove access
+
+With the admin token on the hub machine, remove a device or an environment:
+
+```sh
+fastconnect remove-client my-laptop --hub https://hub.example.com
+fastconnect remove-environment my-environment --hub https://hub.example.com
+```
+
+Both commands read the admin token from `FASTCONNECT_ADMIN_TOKEN` or accept `--admin TOKEN`. Removal invalidates that credential at once. It deletes unused invites for the name, closes live data sessions for that environment or device, and frees the name for a fresh invite. Removing an environment also closes its live control socket. A removed device gets an unauthorized error on its next request. A pending dial for a removed environment or device fails.
+
+This also recovers a lost enrollment response. If the environment or device enrolled but the response never reached it, remove the name, create a new invite, and enroll again. Removal changes the hub record only. It does not delete files or stop services on the environment or device machine. To cut off one device's access to one environment without removing it from the hub, use `fastconnect environment remove <fingerprint>` on that environment.
+
+After a legitimate environment re-key, forget the old pin on each device that trusted the old certificate:
+
+```sh
+fastconnect forget-pin my-environment
+```
+
+This command only changes local pin state on that device. A certificate or listing mismatch still refuses the session and never forgets a pin automatically. The next allowed session pins the new certificate as a first-use pin.
+
 ## Privacy and security
 
 The hub sees environment names, device names, certificate fingerprints, IP addresses, ports, connection times, session counts, and byte counts. It stores hashes of admin tokens, environment tokens, device tokens, and invite codes. It does not get private keys or the plaintext inside each session.
@@ -102,7 +123,7 @@ On the first connection to an environment, a malicious hub can still try to stan
 ## Current limits
 
 - One owner and one hub process. Each environment refuses devices unless its local allowlist contains their fingerprint. An allowed device can use all loopback ports unless the environment sets `--allow-ports`.
-- No hub revoke or remove command yet. Remove a device from an environment allowlist with `fastconnect environment remove <fingerprint>`. After a legitimate environment re-key, remove its old entry from `pins.json` by hand.
+- Pin changes are manual. After a legitimate environment re-key, run `fastconnect forget-pin my-environment` on each device that trusted the old certificate. A pin mismatch never changes the pin.
 - Native clients only. There is no browser or phone client yet.
 - Plain TCP only. No UDP, SOCKS, remote shell spawn, file transfer, or built-in coding-agent setup.
 - Invites work once and expire after 10 minutes. A dropped data session does not resume. A new local connection opens a new session.

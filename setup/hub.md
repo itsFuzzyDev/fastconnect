@@ -100,6 +100,20 @@ Intel Macs can build the binary from source with `./scripts/build.sh` after addi
 
 </details>
 
+## Remove a client or environment
+
+On the hub machine, load the admin token and run the matching command:
+
+```sh
+export FASTCONNECT_ADMIN_TOKEN="$(sudo sed -n 's/^FASTCONNECT_HUB_ADMIN_TOKEN=//p' /etc/fastconnect/hub.env)"
+fastconnect remove-client my-laptop --hub https://hub.example.com
+fastconnect remove-environment my-environment --hub https://hub.example.com
+```
+
+Removal invalidates the token at once. It deletes unused invites for that name, closes live data sessions for that environment or device, and frees the name for a new invite. Removing an environment also closes its live control socket. Use a fresh invite to enroll again. If an enrollment response was lost, the name is already taken and the invite is spent. Remove the name here, make a new invite, and enroll again.
+
+Removal changes only hub state. It does not delete files or stop services on the environment or device machine. A running environment that lost its hub record gets `401` on reconnect until you enroll it again.
+
 ## Updates and logs
 
 ```sh
