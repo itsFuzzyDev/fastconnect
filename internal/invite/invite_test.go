@@ -121,24 +121,66 @@ func TestParseRejectsBadInvites(t *testing.T) {
 		return base64.RawURLEncoding.EncodeToString(data)
 	}
 	cases := map[string]string{
-		"empty":          "",
-		"not a URL":      "nonsense",
-		"wrong scheme":   "ftp://hub.example/join#" + enc(payload{1, KindEnvironment, "dev", code}),
-		"wrong path":     "https://hub.example/other#" + enc(payload{1, KindEnvironment, "dev", code}),
-		"code in query":  "https://hub.example/join?code=" + code,
-		"no fragment":    "https://hub.example/join",
-		"bad base64":     malformed("!!!notbase64!!!"),
-		"bad JSON":       malformed(base64.RawURLEncoding.EncodeToString([]byte("nope"))),
-		"bad version":    malformed(enc(payload{2, KindEnvironment, "dev", code})),
-		"bad kind":       malformed(enc(payload{1, "admin", "dev", code})),
-		"bad name":       malformed(enc(payload{1, KindEnvironment, "Dev", code})),
-		"short code":     malformed(enc(payload{1, KindEnvironment, "dev", "abcd"})),
-		"padded code":    malformed(enc(payload{1, KindEnvironment, "dev", base64.URLEncoding.EncodeToString(make([]byte, 32))})),
-		"user in origin": "https://user@hub.example/join#" + enc(payload{1, KindEnvironment, "dev", code}),
+		"empty":             "",
+		"not a URL":         "nonsense",
+		"wrong scheme":      "ftp://hub.example/join#" + enc(payload{1, KindEnvironment, "dev", code}),
+		"plain http remote": "http://hub.example/join#" + enc(payload{1, KindEnvironment, "dev", code}),
+		"wrong path":        "https://hub.example/other#" + enc(payload{1, KindEnvironment, "dev", code}),
+		"code in query":     "https://hub.example/join?code=" + code,
+		"no fragment":       "https://hub.example/join",
+		"bad base64":        malformed("!!!notbase64!!!"),
+		"bad JSON":          malformed(base64.RawURLEncoding.EncodeToString([]byte("nope"))),
+		"bad version":       malformed(enc(payload{2, KindEnvironment, "dev", code})),
+		"bad kind":          malformed(enc(payload{1, "admin", "dev", code})),
+		"bad name":          malformed(enc(payload{1, KindEnvironment, "Dev", code})),
+		"short code":        malformed(enc(payload{1, KindEnvironment, "dev", "abcd"})),
+		"padded code":       malformed(enc(payload{1, KindEnvironment, "dev", base64.URLEncoding.EncodeToString(make([]byte, 32))})),
+		"user in origin":    "https://user@hub.example/join#" + enc(payload{1, KindEnvironment, "dev", code}),
 	}
 	for name, raw := range cases {
 		if _, err := Parse(raw); err == nil {
 			t.Errorf("%s: Parse accepted %q", name, raw)
+		}
+	}
+}
+
+func TestParseHubOriginPlainHTTPOnlyForLoopback(t *testing.T) {
+	allowed := map[string]string{
+		"https remote":         "https://hub.example:8443/path?x=1#frag",
+		"https private ip":     "https://10.0.0.5:8443",
+		"http ipv4 loopback":   "http://127.0.0.1:8787/join?x=1",
+		"http loopback class":  "http://127.20.30.40",
+		"http localhost":       "http://localhost:8787",
+		"http localhost case":  "http://LocalHost:8787",
+		"http ipv6 loopback":   "http://[::1]:8787",
+		"http mapped loopback": "http://[::ffff:127.0.0.1]:8787",
+	}
+	for name, raw := range allowed {
+		got, err := ParseHubOrigin(raw)
+		if err != nil {
+			t.Errorf("%s: ParseHubOrigin(%q) error: %v", name, raw, err)
+			continue
+		}
+		if strings.Contains(got, "/join") || strings.Contains(got, "?") || strings.Contains(got, "#") {
+			t.Errorf("%s: ParseHubOrigin(%q) kept extra URL parts: %q", name, raw, got)
+		}
+	}
+	refused := map[string]string{
+		"remote name":           "http://hub.example",
+		"remote name with port": "http://hub.example:8787",
+		"private ipv4":          "http://10.0.0.5:8787",
+		"public ipv4":           "http://203.0.113.9",
+		"unspecified ipv4":      "http://0.0.0.0:8787",
+		"unspecified ipv6":      "http://[::]:8787",
+		"remote ipv6":           "http://[2001:db8::1]:8787",
+		"loopback prefix name":  "http://127.0.0.1.hub.example",
+		"localhost suffix name": "http://localhost.hub.example",
+		"loopback name in user": "http://127.0.0.1@hub.example",
+		"decimal loopback name": "http://2130706433",
+	}
+	for name, raw := range refused {
+		if got, err := ParseHubOrigin(raw); err == nil {
+			t.Errorf("%s: ParseHubOrigin(%q) = %q, want refusal", name, raw, got)
 		}
 	}
 }

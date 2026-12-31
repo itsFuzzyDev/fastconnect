@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/itsFuzzyDev/fastconnect/internal/fsutil"
+	"github.com/itsFuzzyDev/fastconnect/internal/invite"
 )
 
 const configFileName = "config.json"
@@ -152,6 +153,9 @@ func loadConfig(path string) (savedConfig, error) {
 	}
 	if cfg.Hub == "" || cfg.Name == "" || cfg.Token == "" {
 		return savedConfig{}, fmt.Errorf("%s is missing hub, name or token", path)
+	}
+	if _, err := invite.ParseHubOrigin(cfg.Hub); err != nil {
+		return savedConfig{}, fmt.Errorf("%s has an invalid hub URL: %w", path, err)
 	}
 	return cfg, nil
 }

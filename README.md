@@ -118,6 +118,8 @@ The inner pinned session requires TLS 1.3 and negotiates hybrid ML-KEM key excha
 
 The hub is trusted to route honestly. It can stop service and can see connection metadata. It does not decide which devices may reach an environment loopback. Each environment keeps a local allowlist in `allowed-clients.json` and refuses every device until its full fingerprint is added there. The environment checks the fingerprint after the inner TLS handshake and before it dials the target. A compromised hub cannot add an entry or use its own identity to reach a target while the device is unlisted. The environment also logs the refused fingerprint, and the device shows an access denied error.
 
+Use `https://` for every remote hub. fastconnect refuses plain `http://` hub URLs unless the host is `localhost`, an address in `127.0.0.0/8`, or `::1`. It checks invite URLs and admin hub arguments when it parses them, and checks the saved hub URL each time a device or environment config loads. A plaintext hub would expose tokens on the network.
+
 On the first connection to an environment, a malicious hub can still try to stand in the middle, because the client trusts the fingerprint the hub lists until it saves that pin. After that, a different certificate or listing is refused with a warning. The device pin only guards the device against a fake environment. The local allowlist guards the environment against a fake device or a compromised hub.
 
 ## Current limits

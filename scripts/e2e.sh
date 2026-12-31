@@ -108,6 +108,10 @@ if printf '%s\n' "$ADD_ENVIRONMENT_OUT" | grep -Fq "$ADMIN"; then fail "add-envi
 if [ -e "$WORK/hub/hub.json" ] && grep -Fq "$ENVIRONMENT_CODE" "$WORK/hub/hub.json"; then fail "raw invite code reached hub.json"; fi
 pass "add-environment printed a one-time invite URL with the code only in the fragment and the exact environment command"
 
+if "$BIN" add-environment remote --hub http://hub.example.com --admin "$ADMIN" >"$WORK/plainhttp.out" 2>"$WORK/plainhttp.err"; then fail "add-environment accepted a plain http hub URL outside loopback"; fi
+grep -Fq 'plain http hub URL is allowed only for a loopback host' "$WORK/plainhttp.err" || { cat "$WORK/plainhttp.err" >&2; fail "plain http refusal did not explain the loopback limit"; }
+pass "add-environment refused a plain http hub URL outside loopback"
+
 # Environment enrolls and runs in the foreground.
 "$BIN" environment "$ENVIRONMENT_INVITE" --state "$WORK/environment" >"$WORK/environment1.out" 2>"$WORK/environment1.log" &
 ENVIRONMENT_PID=$!
@@ -151,6 +155,21 @@ DEVICE_FP="$(sed -n 's/^device fingerprint: //p' "$WORK/login.out")"
 FINGERPRINT_AGAIN="$("$BIN" fingerprint --state "$WORK/client")" || fail "fingerprint command failed on a logged-in client"
 [ "$FINGERPRINT_AGAIN" = "$DEVICE_FP" ] || fail "fingerprint command did not print the same full fingerprint as login"
 pass "login printed the full device fingerprint and the fingerprint command printed it again"
+
+# A saved config with a remote plain http hub is refused before any request.
+cp -R "$WORK/client" "$WORK/plainclient"
+python3 - "$WORK/plainclient/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["hub"] = "http://hub.example.com:8787"
+json.dump(d, open(p, "w"))
+PY
+if "$BIN" environments --state "$WORK/plainclient" >"$WORK/plainclient.out" 2>"$WORK/plainclient.err"; then fail "saved plain http remote hub URL was accepted"; fi
+grep -Fq 'plain http hub URL is allowed only for a loopback host' "$WORK/plainclient.err" || { cat "$WORK/plainclient.err" >&2; fail "saved plain http refusal did not explain the loopback limit"; }
+if grep -Fq "$CLIENT_INVITE" "$WORK/plainclient.err"; then fail "saved config error printed the invite URL"; fi
+if grep -Fq "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/client/config.json")" "$WORK/plainclient.err"; then fail "saved config error printed the device token"; fi
+pass "a saved config with a plain http hub outside loopback was refused on load"
 
 for f in "$WORK/hub/hub.json" "$WORK/environment/config.json" "$WORK/environment/identity.pem" "$WORK/client/config.json" "$WORK/client/identity.pem"; do
   [ "$(perm "$f")" = "600" ] || fail "$f is mode $(perm "$f"), want 600"
