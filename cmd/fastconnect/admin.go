@@ -105,6 +105,31 @@ func runLogin(args []string) error {
 		return err
 	}
 	fmt.Printf("logged in as %q on %s\n", inv.Name, inv.Hub)
+	fmt.Printf("device fingerprint: %s\n", id.Fingerprint)
+	return nil
+}
+
+// runFingerprint prints the full certificate fingerprint of the logged-in device.
+func runFingerprint(args []string) error {
+	p, err := parseFlags(args, []string{"state"}, nil)
+	if err != nil {
+		return err
+	}
+	if len(p.pos) != 0 {
+		return errors.New("usage: fastconnect fingerprint [--state DIR]")
+	}
+	dir, err := stateDir("client", p.vals["state"])
+	if err != nil {
+		return err
+	}
+	id, err := identity.Load(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no device identity in %s; run fastconnect login '<invite>' first", dir)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println(id.Fingerprint)
 	return nil
 }
 

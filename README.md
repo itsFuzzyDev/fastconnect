@@ -3,7 +3,7 @@
 **[Set up fastconnect](setup.md)** | [How it works](#the-three-roles) | [Use it](#use-it) | [Work on it](#work-on-fastconnect)
 
 > [!NOTE]
-> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. Version 1 has no revoke command. See [Current limits](#current-limits) before you rely on it.
+> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. Version 1 has no hub revoke command yet. See [Current limits](#current-limits) before you rely on it.
 
 fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards a local port to a port on that environment.
 
@@ -55,7 +55,24 @@ After setup, your computer has a logged-in client:
 fastconnect environments
 ```
 
-The list shows each enrolled environment as `online` or `offline`. Forward a local port on your computer to a service port on the environment loopback:
+The list shows each enrolled environment as `online` or `offline`.
+
+An environment refuses every device until you allow its fingerprint. `login` prints the device fingerprint, and you can print it again later:
+
+```sh
+fastconnect fingerprint
+```
+
+On the environment machine, as the normal user that runs the agent, allow that fingerprint:
+
+```sh
+fastconnect environment allow <fingerprint>
+fastconnect environment clients
+```
+
+The running agent reads the local allowlist for each new session, so it needs no restart. Only a device with an allowed fingerprint can reach an environment loopback service. The hub cannot add entries to that list. `fastconnect environment remove <fingerprint>` removes access for new sessions. The agent logs refused fingerprints.
+
+Forward a local port on your computer to a service port on the environment loopback:
 
 ```sh
 fastconnect forward my-environment 8080:3000
@@ -70,18 +87,22 @@ ssh -p 2222 you@127.0.0.1
 
 Each local TCP connection gets its own session. The first number is the local port. The second number is the port on the environment loopback.
 
+By default, an allowed device can reach any port on the environment loopback. To limit access to selected ports, start the agent with `--allow-ports 22,3000`, or pass the same flag to `scripts/install.sh environment`. A request for another port is refused before the agent dials the target. A refused or aborted session resets the local connection so the local app does not mistake it for a completed transfer.
+
 ## Privacy and security
 
 The hub sees environment names, device names, certificate fingerprints, IP addresses, ports, connection times, session counts, and byte counts. It stores hashes of admin tokens, environment tokens, device tokens, and invite codes. It does not get private keys or the plaintext inside each session.
 
 The inner pinned session requires TLS 1.3 and negotiates hybrid ML-KEM key exchange. The hub's own TLS listener also offers it. With Caddy or another proxy in front, the outer hop uses whatever key exchange the proxy offers. The inner session between your computer and the environment stays hybrid even when Caddy ends the outer TLS connection. Identity signatures are not post-quantum yet. Environment and device certificates use Ed25519. A public CA certificate uses RSA or ECDSA.
 
-The hub is trusted to route honestly and to enforce which devices may reach which environments. A malicious hub can stop service. On the first connection to an environment, it can also try to stand in the middle, because the client trusts the fingerprint the hub lists until it saves that pin. After that, a different certificate or listing is refused with a warning.
+The hub is trusted to route honestly. It can stop service and can see connection metadata. It does not decide which devices may reach an environment loopback. Each environment keeps a local allowlist in `allowed-clients.json` and refuses every device until its full fingerprint is added there. The environment checks the fingerprint after the inner TLS handshake and before it dials the target. A compromised hub cannot add an entry or use its own identity to reach a target while the device is unlisted. The environment also logs the refused fingerprint, and the device shows an access denied error.
+
+On the first connection to an environment, a malicious hub can still try to stand in the middle, because the client trusts the fingerprint the hub lists until it saves that pin. After that, a different certificate or listing is refused with a warning. The device pin only guards the device against a fake environment. The local allowlist guards the environment against a fake device or a compromised hub.
 
 ## Current limits
 
-- One owner and one hub process. Every logged-in device can reach every enrolled environment.
-- No revoke or remove command yet. Revoking means editing the hub state file while the hub is stopped. After a legitimate environment re-key, remove its old entry from `pins.json` by hand.
+- One owner and one hub process. Each environment refuses devices unless its local allowlist contains their fingerprint. An allowed device can use all loopback ports unless the environment sets `--allow-ports`.
+- No hub revoke or remove command yet. Remove a device from an environment allowlist with `fastconnect environment remove <fingerprint>`. After a legitimate environment re-key, remove its old entry from `pins.json` by hand.
 - Native clients only. There is no browser or phone client yet.
 - Plain TCP only. No UDP, SOCKS, remote shell spawn, file transfer, or built-in coding-agent setup.
 - Invites work once and expire after 10 minutes. A dropped data session does not resume. A new local connection opens a new session.

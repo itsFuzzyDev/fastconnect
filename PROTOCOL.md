@@ -75,20 +75,32 @@ A WebSocket close from one side is passed on as a normal close to the other side
 
 Once paired, each binary message payload is the bytes of a TLS connection. Go uses `websocket.NetConn(ctx, conn, MessageBinary)`. Another language can treat the ordered concatenation of incoming binary messages as the read stream and may emit records as binary messages up to the hub limit.
 
-- The environment is the TLS server. It presents its self-signed Ed25519 certificate and requires a client certificate from the device, accepting any self-signed one (`RequireAnyClientCert`). It can read the device certificate fingerprint from the handshake.
+- The environment is the TLS server. It presents its self-signed Ed25519 certificate and requires a client certificate from the device (`RequireAnyClientCert`). The certificate proves that the device holds its key during the handshake. It does not grant access to a target.
 - The device is the TLS client. It presents its own self-signed certificate and verifies the environment certificate only by exact SHA-256 pin. Normal CA validation is not used.
 - Both sides require TLS 1.3.
 - Both sides offer the hybrid ML-KEM key exchanges `X25519MLKEM768`, `SecP256r1MLKEM768`, and `SecP384r1MLKEM1024`, with classical groups as fallback. The Go 1.26.2 reference build negotiates `X25519MLKEM768`. Certificates and handshake signatures still use Ed25519, so key exchange is post-quantum and authentication is not.
 - No application bytes are sent before the inner handshake completes.
 
+### Session status
+
+After the inner TLS handshake and before any target bytes, the environment sends exactly one status byte on the inner TLS stream:
+
+- `0` means the device fingerprint is allowed and the requested port is allowed. The environment then dials the target and relays data.
+- `1` means the device certificate fingerprint is not in the environment local allowlist. An unreadable or malformed allowlist refuses the same way.
+- `2` means the device fingerprint is allowed but the requested port is not in the local `--allow-ports` list.
+
+Any other status value is a protocol error. The device reads exactly one byte before it relays any bytes in either direction. It logs a clear access denied error for `1` or `2`, closes the data WebSocket, and resets the local TCP connection. No pin is saved for a refused session.
+
+The environment logs the refused client fingerprint for every `1` or `2` reply. It never dials the target for a refused session. It reads `allowed-clients.json` again for each new session, so local additions and removals apply without a restart. Only the local CLI changes this file. The environment never adds a fingerprint automatically and never accepts an allowlist entry from the hub or from a dial command. Without `--allow-ports`, every loopback port is available to an allowed device. With it, only the listed ports are available and the check happens before the target dial.
+
 Pin rule for devices:
 
 - Fetch the environment's fingerprint from `GET /v1/environments`.
 - If `pins.json` already has a fingerprint for the environment and it differs from the hub listing, refuse the session before dialing and print a pin mismatch warning. Do not change the stored pin.
-- If the environment is not pinned yet, use the listed fingerprint as the expected value for this handshake. On the first successful handshake, save it under the environment name in `pins.json` with mode 0600.
+- If the environment is not pinned yet, use the listed fingerprint as the expected value for this handshake. On the first allowed handshake, save it under the environment name in `pins.json` with mode 0600.
 - If the certificate presented in the handshake has any other fingerprint, the handshake must fail, the session is refused with a clear warning, and nothing is saved. Never silently re-pin.
 
-After the handshake the environment dials TCP `127.0.0.1:PORT` only, never another host. If that dial fails, it aborts the data WebSocket for that session only, without a clean TLS shutdown. The control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. An error aborts both sides and resets any TCP connection instead of sending a clean EOF. A reset local connection tells the local application that the session failed.
+After the handshake and a status byte of `0`, the environment dials TCP `127.0.0.1:PORT` only, never another host. If that dial fails, it aborts the data WebSocket for that session only, without a clean TLS shutdown. The control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. An error aborts both sides and resets any TCP connection instead of sending a clean EOF. A reset local connection tells the local application that the session failed.
 
 ## Limits and timeouts
 
@@ -111,5 +123,5 @@ After the handshake the environment dials TCP `127.0.0.1:PORT` only, never anoth
 All are written atomically with mode 0600 in directories created mode 0700.
 
 - Hub `hub.json`: `version`, `admin_token_sha256`, `environments` and `clients` keyed by name with `name`, `token_sha256`, `fingerprint`, `created_at`, and `invites` keyed by `code_sha256` with `kind`, `name`, `code_sha256`, `expires_at`.
-- Environment `config.json`: `{"hub":"https://...","name":"dev","token":"..."}` plus `identity.pem` holding its private key and certificate.
+- Environment `config.json`: `{"hub":"https://...","name":"dev","token":"..."}` plus `identity.pem` holding its private key and certificate, plus optional `allowed-clients.json`: `{"clients":["<64 hex fingerprint>","..."]}` sorted by fingerprint. A missing file means no client is allowed.
 - Client `config.json`: same shape for the device, plus `identity.pem`, plus `pins.json`: `{"environments":{"dev":"<64 hex fingerprint>"}}`.

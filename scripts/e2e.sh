@@ -109,6 +109,15 @@ wait_file() {
   return 1
 }
 wait_file "$WORK/environment/config.json" || { cat "$WORK/environment1.log" >&2; fail "environment did not enroll"; }
+wait_listen() {
+  local f="$1" port="$2" i=0
+  while [ "$i" -lt 100 ]; do
+    if grep -Fq "listen: http://127.0.0.1:$port" "$f" 2>/dev/null; then return 0; fi
+    i=$((i + 1))
+    sleep 0.1
+  done
+  return 1
+}
 
 # Admin: add-client using FASTCONNECT_ADMIN_TOKEN from the environment, then login.
 if ! ADD_CLIENT_OUT="$(FASTCONNECT_ADMIN_TOKEN="$ADMIN" "$BIN" add-client me --hub "$HUB" 2>"$WORK/addclient.err")"; then
@@ -124,6 +133,11 @@ if ! "$BIN" login "$CLIENT_INVITE" --state "$WORK/client" >"$WORK/login.out" 2>"
   fail "login failed"
 fi
 pass "environment enrolled and client logged in with one-time invites"
+DEVICE_FP="$(sed -n 's/^device fingerprint: //p' "$WORK/login.out")"
+[[ "$DEVICE_FP" =~ ^[0-9a-f]{64}$ ]] || { cat "$WORK/login.out" >&2; fail "login did not print the full device fingerprint"; }
+FINGERPRINT_AGAIN="$("$BIN" fingerprint --state "$WORK/client")" || fail "fingerprint command failed on a logged-in client"
+[ "$FINGERPRINT_AGAIN" = "$DEVICE_FP" ] || fail "fingerprint command did not print the same full fingerprint as login"
+pass "login printed the full device fingerprint and the fingerprint command printed it again"
 
 for f in "$WORK/hub/hub.json" "$WORK/environment/config.json" "$WORK/environment/identity.pem" "$WORK/client/config.json" "$WORK/client/identity.pem"; do
   [ "$(perm "$f")" = "600" ] || fail "$f is mode $(perm "$f"), want 600"
@@ -159,19 +173,54 @@ for _ in $(seq 1 50); do
 done
 [ "$TARGET_OK" = 1 ] || { cat "$WORK/http.log" >&2; fail "target HTTP server did not start"; }
 
+# An environment allows no clients until a fingerprint is added locally.
+if "$BIN" environment clients --state "$WORK/environment" | grep -Fq "$DEVICE_FP"; then fail "environment allowlist was not empty at start"; fi
+DENIED_LOCAL="$(free_port)"
+"$BIN" forward dev "$DENIED_LOCAL:$REMOTE_PORT" --state "$WORK/client" >"$WORK/forward-denied.out" 2>"$WORK/forward-denied.log" &
+DENIED_PID=$!
+PIDS+=("$DENIED_PID")
+wait_listen "$WORK/forward-denied.out" "$DENIED_LOCAL" || { cat "$WORK/forward-denied.log" >&2; fail "denied-test forward did not start"; }
+if curl -fsS --max-time 10 "http://127.0.0.1:$DENIED_LOCAL/denied-probe-unlisted" -o "$WORK/denied.out" 2>"$WORK/denied-curl.err"; then fail "an unlisted device reached the environment target"; fi
+DENIED_LOG_OK=0
+for _ in $(seq 1 100); do
+  if grep -Fq "access denied for this device" "$WORK/forward-denied.log" && grep -Fq "$DEVICE_FP" "$WORK/forward-denied.log"; then DENIED_LOG_OK=1; break; fi
+  sleep 0.1
+done
+[ "$DENIED_LOG_OK" = 1 ] || { cat "$WORK/forward-denied.log" >&2; fail "client did not show a clear access denied error with its fingerprint"; }
+grep -Fq "refused client fingerprint $DEVICE_FP" "$WORK/environment1.log" || { cat "$WORK/environment1.log" >&2; fail "environment did not log the refused fingerprint"; }
+if grep -Fq "denied-probe-unlisted" "$WORK/http.log"; then fail "environment dialed the target for an unlisted device"; fi
+[ ! -f "$WORK/client/pins.json" ] || fail "a denied session created pins.json"
+pass "environment refused an unlisted device before dialing the target and both sides logged the fingerprint"
+
+# Adding a fingerprint applies to a new session through the already running forward and agent.
+"$BIN" environment allow "$DEVICE_FP" --state "$WORK/environment" >"$WORK/allow.out" || { cat "$WORK/allow.out" >&2; fail "environment allow failed"; }
+[ "$(perm "$WORK/environment/allowed-clients.json")" = "600" ] || fail "allowed-clients.json is not mode 0600"
+"$BIN" environment clients --state "$WORK/environment" >"$WORK/clients.out" || fail "environment clients failed"
+grep -Fxq "$DEVICE_FP" "$WORK/clients.out" || { cat "$WORK/clients.out" >&2; fail "environment clients did not list the allowed fingerprint"; }
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$DENIED_LOCAL/index.txt" -o "$WORK/got-allowed-live.txt" 2>"$WORK/curl-allowed-live.err"; then
+  cat "$WORK/curl-allowed-live.err" "$WORK/forward-denied.log" "$WORK/environment1.log" >&2
+  fail "forward still refused after the device was allowed"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-allowed-live.txt" || fail "body differs after the live allowlist change"
+pass "environment allow and clients worked locally and a new session passed without restarting the agent or forward"
+
+# Removing the fingerprint refuses the next session on the same processes.
+PIN_BEFORE_REMOVE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
+"$BIN" environment remove "$DEVICE_FP" --state "$WORK/environment" >"$WORK/remove.out" || { cat "$WORK/remove.out" >&2; fail "environment remove failed"; }
+if "$BIN" environment clients --state "$WORK/environment" | grep -Fq "$DEVICE_FP"; then fail "environment clients still listed a removed fingerprint"; fi
+if curl -fsS --max-time 10 "http://127.0.0.1:$DENIED_LOCAL/removed-probe-unlisted" -o "$WORK/removed.out" 2>"$WORK/removed-curl.err"; then fail "a removed device reached the environment target"; fi
+if grep -Fq "removed-probe-unlisted" "$WORK/http.log"; then fail "environment dialed the target for a removed device"; fi
+PIN_AFTER_REMOVE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
+[ "$PIN_AFTER_REMOVE" = "$PIN_BEFORE_REMOVE" ] || fail "a refused session changed pins.json"
+"$BIN" environment allow "$DEVICE_FP" --state "$WORK/environment" >"$WORK/reallow.out" || { cat "$WORK/reallow.out" >&2; fail "environment allow after remove failed"; }
+pass "environment remove refused the next session immediately and kept the saved pin"
+kill "$DENIED_PID" 2>/dev/null || true
+wait "$DENIED_PID" 2>/dev/null || true
+
 LOCAL_PORT="$(free_port)"
 "$BIN" forward dev "$LOCAL_PORT:$REMOTE_PORT" --state "$WORK/client" >"$WORK/forward1.out" 2>"$WORK/forward1.log" &
 FWD_PID=$!
 PIDS+=("$FWD_PID")
-wait_listen() {
-  local f="$1" port="$2" i=0
-  while [ "$i" -lt 100 ]; do
-    if grep -Fq "listen: http://127.0.0.1:$port" "$f" 2>/dev/null; then return 0; fi
-    i=$((i + 1))
-    sleep 0.1
-  done
-  return 1
-}
 wait_listen "$WORK/forward1.out" "$LOCAL_PORT" || { cat "$WORK/forward1.log" >&2; fail "forward did not print its listen URL"; }
 grep -Fxq "listen: http://127.0.0.1:$LOCAL_PORT" "$WORK/forward1.out" || fail "forward listen URL is not on 127.0.0.1:$LOCAL_PORT"
 pass "forward printed http://127.0.0.1:$LOCAL_PORT and is listening there"

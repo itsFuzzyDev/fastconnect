@@ -9,7 +9,7 @@ You can set up the roles in this order. Each role has its own short page.
 | Step | Machine | What it does | Guide |
 | --- | --- | --- | --- |
 | 1 | Hub | Relays connections and gives out invites. It needs a public HTTPS address. | [Install the hub](setup/hub.md) |
-| 2 | Environment | Dials out to the hub and reaches services on its own loopback. | [Install an environment](setup/environment.md) |
+| 2 | Environment | Dials out to the hub and reaches services on its own loopback. It refuses every device until you allow its fingerprint. | [Install an environment](setup/environment.md) |
 | 3 | Your computer | Logs in to the hub and forwards a local port to an environment. | [Connect your computer](setup/computer.md) |
 
 > [!TIP]
@@ -42,5 +42,6 @@ The [hub page](setup/hub.md#other-systems) and [environment page](setup/environm
 - **Environment shows offline.** On the environment machine run `systemctl status fastconnect-environment --no-pager` and `sudo journalctl -u fastconnect-environment -n 50 --no-pager`. Also run `curl https://hub.example.com/healthz` there. It should print `ok`.
 - **Local hub health check fails.** On the hub machine run `sudo journalctl -u fastconnect-hub -n 50 --no-pager`.
 - **Client cannot log in.** Check that the client invite came from `fastconnect add-client` and that the hub address starts with `https://`.
+- **Client reports access denied.** The environment has no matching fingerprint in its local allowlist. Run `fastconnect fingerprint` on the computer. Then run `fastconnect environment allow <fingerprint>` on the environment as the normal user that runs the agent. If the message says the port is not allowed, add that port to the environment `--allow-ports` list.
 
 fastconnect only carries TCP to services on the environment loopback. Install CuaCode or another service on that machine separately. Phone and browser clients do not exist yet.
