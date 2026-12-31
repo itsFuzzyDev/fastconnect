@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -104,13 +105,13 @@ func TestKeepAliveKeepsResponsiveConnectionOpen(t *testing.T) {
 	}
 }
 
-func TestKeepAliveDataToleratesTimeoutAfterBlockedWriteEnds(t *testing.T) {
+func TestKeepAliveDataSurvivesBackpressureAndMissedPongs(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		blockedAtStart bool
 	}{
-		{"write blocked before ping starts", true},
-		{"write starts and ends during ping wait", false},
+		{"stalled at tick skips pings", true},
+		{"write overlaps ping wait", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const interval = 50 * time.Millisecond
@@ -158,13 +159,14 @@ func TestKeepAliveDataToleratesTimeoutAfterBlockedWriteEnds(t *testing.T) {
 				bp.beginWrite()
 			}
 			go func() {
-				kaDone <- KeepAliveData(ctx, ws, interval, wait, &bp)
+				kaDone <- KeepAliveData(ctx, ws, interval, wait, bp.Active)
 			}()
 			if tc.blockedAtStart {
-				// A ping starts while the relay write is blocked, then the write ends before the timeout.
+				// The relay is blocked across several ticks, so no pings are sent.
 				time.Sleep(2*interval + wait/2)
 			} else {
-				// A ping starts with no blocked write. The write begins and ends during its wait.
+				// A ping starts with no blocked write. A write begins and ends during its wait,
+				// and the answer arrives after the ping timeout.
 				time.Sleep(3 * interval)
 				bp.beginWrite()
 				time.Sleep(wait/2 - interval)
@@ -176,7 +178,7 @@ func TestKeepAliveDataToleratesTimeoutAfterBlockedWriteEnds(t *testing.T) {
 			time.Sleep(2 * interval)
 			select {
 			case err := <-kaDone:
-				t.Fatalf("data keepalive closed a healthy socket after a missed pong outlived the blocked write: %v", err)
+				t.Fatalf("data keepalive closed a healthy socket after a missed pong: %v", err)
 			default:
 			}
 
@@ -193,7 +195,121 @@ func TestKeepAliveDataToleratesTimeoutAfterBlockedWriteEnds(t *testing.T) {
 	}
 }
 
-func TestKeepAliveDataClosesSilentPeerWithoutBackpressure(t *testing.T) {
+func TestKeepAliveDataIgnoresMissedPongWithoutStall(t *testing.T) {
+	release := make(chan struct{})
+	accepted := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		close(accepted)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		<-release
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	select {
+	case <-accepted:
+	case <-ctx.Done():
+		t.Fatal("server did not accept the socket")
+	}
+	go ws.CloseRead(context.Background())
+	kaDone := make(chan error, 1)
+	go func() {
+		kaDone <- KeepAliveData(ctx, ws, 20*time.Millisecond, 40*time.Millisecond, func() bool { return false })
+	}()
+	// Stay silent through several ping timeouts. The data socket must stay open.
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case err := <-kaDone:
+		t.Fatalf("data keepalive stopped on missed pongs without a stall: %v", err)
+	default:
+	}
+	cancel()
+	select {
+	case err := <-kaDone:
+		if err != nil {
+			t.Fatalf("data keepalive returned %v after cancel", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("data keepalive did not stop after cancel")
+	}
+}
+
+func TestKeepAliveDataSkipsPingsWhileStalled(t *testing.T) {
+	var pings atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			OnPingReceived: func(context.Context, []byte) bool {
+				pings.Add(1)
+				return true
+			},
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			if _, _, err := conn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	go ws.CloseRead(context.Background())
+
+	var stalled atomic.Bool
+	stalled.Store(true)
+	kaDone := make(chan error, 1)
+	go func() {
+		kaDone <- KeepAliveData(ctx, ws, 20*time.Millisecond, 40*time.Millisecond, stalled.Load)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if got := pings.Load(); got != 0 {
+		t.Fatalf("server received %d pings while the relay reported backpressure, want 0", got)
+	}
+	stalled.Store(false)
+	deadline := time.Now().Add(2 * time.Second)
+	for pings.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("server received no pings after the stall cleared")
+		}
+		select {
+		case err := <-kaDone:
+			t.Fatalf("data keepalive stopped after the stall cleared: %v", err)
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-kaDone:
+		if err != nil {
+			t.Fatalf("data keepalive returned %v after cancel", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("data keepalive did not stop after cancel")
+	}
+}
+
+func TestKeepAliveDataClosesOnNonTimeoutPingError(t *testing.T) {
 	release := make(chan struct{})
 	accepted := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -215,21 +331,19 @@ func TestKeepAliveDataClosesSilentPeerWithoutBackpressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.CloseNow()
 	select {
 	case <-accepted:
 	case <-ctx.Done():
 		t.Fatal("server did not accept the socket")
 	}
-	go ws.CloseRead(context.Background())
-	var bp Backpressure
+	ws.CloseNow()
 	start := time.Now()
-	err = KeepAliveData(ctx, ws, 20*time.Millisecond, 40*time.Millisecond, &bp)
+	err = KeepAliveData(ctx, ws, 20*time.Millisecond, 500*time.Millisecond, func() bool { return false })
 	if err == nil {
-		t.Fatal("data keepalive returned nil for a silent peer with no blocked relay write")
+		t.Fatal("data keepalive returned nil on a closed socket")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("silent data peer took %v to detect", elapsed)
+		t.Fatalf("closed data socket took %v to report", elapsed)
 	}
 }
 
@@ -327,7 +441,7 @@ func TestRelaySurvivesPausedReader(t *testing.T) {
 	var bp Backpressure
 	kaDone := make(chan error, 1)
 	go func() {
-		kaDone <- KeepAliveData(ctx, ws, interval, wait, &bp)
+		kaDone <- KeepAliveData(ctx, ws, interval, wait, bp.Active)
 	}()
 	relayDone := make(chan struct{})
 	go func() {

@@ -120,12 +120,32 @@ The device accepts local TCP connections on `127.0.0.1` only. The reference clie
 | Concurrent sessions per environment, per device | 32 each |
 | Wait for the environment data socket after dial | 10 seconds |
 | Control heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both hub and environment send pings |
-| Data heartbeat | Ping every 15 seconds; both environment and device send pings. A missed pong closes the socket only when no relay write overlapped its wait. A write that started before the ping, started during the wait, or was still blocked at the timeout keeps the socket open while pings continue. Once backpressure clears, a later ping that misses its pong closes the socket. A failed ping write closes the socket immediately. |
+| Data heartbeat | Ping every 15 seconds from the environment and the device while their relay is not blocked in a write. A missing pong never closes a data socket. A ping timeout is ignored. Other ping errors close the data socket. See [Data socket liveness](#data-socket-liveness). |
 | Data WebSocket message at the hub | 1 MiB |
 | Control WebSocket message at the hub | 4096 bytes |
 | HTTP JSON request body | 4096 bytes |
 | Ports | 1 to 65535; local forward port 0 picks a free port |
 | Hub HTTP server | 5 second header timeout, 15 second read timeout, 60 second idle timeout, 64 KiB max headers |
+
+### Data socket liveness
+
+A data socket does not use a pong timeout as proof of death. A paused local reader stops the relay from reading its WebSocket. A stalled downstream hop can also hold pongs behind a blocked write after this side's last writes fit in socket buffers. Both cases can leave a healthy session without pongs.
+
+`KeepAliveData` skips a ping while its relay reports a blocked write. It continues after a ping timeout, whether or not a write was blocked. A non-timeout ping error closes the data socket. Examples are a closed socket and a failed control write. Pings keep idle paths active. They do not decide liveness for a data socket.
+
+The hub also suppresses a pong on a data socket while its relay write to that socket is blocked. The library otherwise waits 5 seconds for the socket write lock and fails the read when a data write holds it longer. The hub keeps reading. It answers later pings when the write finishes.
+
+One narrow race remains. If a ping arrives just before a hub relay write starts, the automatic pong can pass its check and then wait behind that write. A write blocked for more than 5 seconds then fails the hub read and closes both data sockets. Pings sent during a blocked write do not hit this race.
+
+All hub connections and all device and environment hub connections use TCP keepalive. The settings are idle 30 seconds, interval 10 seconds, and count 3. Each platform also bounds unacknowledged TCP retransmissions where the kernel supports it:
+
+| Platform | Dead data peer cleanup |
+| --- | --- |
+| Linux | `TCP_USER_TIMEOUT` is 60000 milliseconds. A peer that stops acknowledging data or keepalive probes is dropped after about 60 seconds. The keepalive settings would also drop an idle dead peer after about 30 + 3 * 10 = 60 seconds. |
+| macOS | `TCP_RXT_CONNDROPTIME` is 60 seconds. The kernel drops a connection that stays in a retransmission episode for about 60 seconds. Keepalive drops an idle dead peer after about 30 + 3 * 10 = 60 seconds of unanswered probes. |
+| Other systems | Only the keepalive settings are set. Their kernel retransmission timeout still applies. |
+
+These timers apply to each TCP connection that fastconnect owns. A reverse proxy between the device and the hub terminates its own TCP connections. Its timeouts apply to those hops.
 
 ## Local state files
 
