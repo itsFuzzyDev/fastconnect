@@ -51,18 +51,14 @@ func KeepAlive(ctx context.Context, conn *websocket.Conn, interval, wait time.Du
 }
 
 // Backpressure records when a relay direction is blocked in a socket write.
-// While a write is blocked, its relay goroutine cannot read WebSocket control
-// frames, so a missed pong does not prove that the peer is dead.
 type Backpressure struct {
 	mu     sync.Mutex
 	active int
-	writes uint64
 }
 
 func (b *Backpressure) beginWrite() {
 	b.mu.Lock()
 	b.active++
-	b.writes++
 	b.mu.Unlock()
 }
 
@@ -79,36 +75,16 @@ func (b *Backpressure) Active() bool {
 	return b.active > 0
 }
 
-type writeMark struct {
-	active bool
-	writes uint64
-}
-
-func (b *Backpressure) mark() writeMark {
-	if b == nil {
-		return writeMark{}
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return writeMark{active: b.active > 0, writes: b.writes}
-}
-
-// overlapped reports whether a relay write was active at any point from m until now.
-func (b *Backpressure) overlapped(m writeMark) bool {
-	if b == nil {
-		return false
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return m.active || b.active > 0 || b.writes != m.writes
-}
-
-// KeepAliveData sends pings on a data socket. It tolerates a missed pong when a
-// relay write overlapped the wait, because pongs cannot be read while a write
-// blocks. The write can start before the ping, during it, or end just before
-// the timeout. A failed ping write or a missed pong with no overlapping write
-// closes the socket. Once backpressure clears, a later ping must get a pong.
-func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration, bp *Backpressure) error {
+// KeepAliveData sends pings on a data socket so idle paths carry traffic. It
+// does not use a missing pong as proof of death. A paused local reader can stop
+// all reads from this socket, and a stalled downstream hop can delay pongs after
+// this side's writes fit in socket buffers. A data socket therefore sends no
+// ping while stalled reports true, and a ping timeout continues the loop. Other
+// ping errors, such as a closed socket or a failed control write, close the
+// socket and return the error. Dead data peers are cleaned up by TCP keepalive
+// and a TCP retransmission timeout (TCP_USER_TIMEOUT on Linux,
+// TCP_RXT_CONNDROPTIME on macOS); see PROTOCOL.md for the bounds.
+func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration, stalled func() bool) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -116,7 +92,9 @@ func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait tim
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			before := bp.mark()
+			if stalled != nil && stalled() {
+				continue
+			}
 			pctx, cancel := context.WithTimeout(ctx, wait)
 			err := conn.Ping(pctx)
 			timedOut := errors.Is(pctx.Err(), context.DeadlineExceeded)
@@ -125,7 +103,7 @@ func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait tim
 				if ctx.Err() != nil {
 					return nil
 				}
-				if timedOut && bp.overlapped(before) {
+				if timedOut {
 					continue
 				}
 				conn.CloseNow()
@@ -153,12 +131,20 @@ func wsURL(hubOrigin, pathAndQuery string) (string, error) {
 	return u.Scheme + "://" + u.Host + pathAndQuery, nil
 }
 
-// wsHTTPClient is shared by all hub WebSocket dials. It requires TLS 1.3 and
-// offers the hybrid post-quantum key exchanges on the outer hop.
-var wsHTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-	MinVersion:       tls.VersionTLS13,
-	CurvePreferences: identity.PQCurvePreferences(),
-}}}
+// wsHTTPClient is shared by all hub WebSocket dials. It requires TLS 1.3,
+// offers the hybrid post-quantum key exchanges on the outer hop, and enables
+// TCP dead-peer cleanup.
+var wsHTTPClient = &http.Client{Transport: &http.Transport{
+	DialContext: (&net.Dialer{
+		Timeout:         30 * time.Second,
+		KeepAliveConfig: TCPKeepAliveConfig(),
+		Control:         TCPControl,
+	}).DialContext,
+	TLSClientConfig: &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: identity.PQCurvePreferences(),
+	},
+}}
 
 // DialWS opens a hub WebSocket authenticated with a bearer token. The deadline
 // covers the HTTP upgrade only; the returned connection lives until closed.

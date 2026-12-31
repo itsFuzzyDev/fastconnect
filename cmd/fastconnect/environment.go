@@ -287,7 +287,7 @@ func (a *environmentAgent) dial(ctx context.Context, session string, port int) {
 	hbCtx, stopHB := context.WithCancel(ctx)
 	defer stopHB()
 	var backpressure tunnel.Backpressure
-	go tunnel.KeepAliveData(hbCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, &backpressure)
+	go tunnel.KeepAliveData(hbCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, backpressure.Active)
 
 	raw := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	tlsConn := tls.Server(raw, a.id.ServerConfig())

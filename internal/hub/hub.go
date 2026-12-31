@@ -229,8 +229,8 @@ type liveSession struct {
 
 	mu              sync.Mutex
 	closed          bool
-	client          *websocket.Conn
-	environmentConn *websocket.Conn
+	client          *dataSocket
+	environmentConn *dataSocket
 }
 
 func (s *liveSession) close() {
@@ -246,14 +246,14 @@ func (s *liveSession) close() {
 	s.mu.Unlock()
 	cancel()
 	if client != nil {
-		client.CloseNow()
+		client.conn.CloseNow()
 	}
 	if environment != nil {
-		environment.CloseNow()
+		environment.conn.CloseNow()
 	}
 }
 
-func (s *liveSession) attachEnvironment(conn *websocket.Conn) bool {
+func (s *liveSession) attachEnvironment(conn *dataSocket) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -263,7 +263,7 @@ func (s *liveSession) attachEnvironment(conn *websocket.Conn) bool {
 	return true
 }
 
-func (s *liveSession) attachClient(conn *websocket.Conn) bool {
+func (s *liveSession) attachClient(conn *dataSocket) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -339,6 +339,32 @@ func isWebSocketRequest(r *http.Request) bool {
 	return false
 }
 
+// dataSocket is one hub data WebSocket. writing is true while the hub relay
+// holds or waits for this socket's write lock. During that time an automatic pong
+// would wait behind the data write and fail after the library's 5 second control
+// timeout. Suppressing that pong keeps the read side alive; a later ping is
+// answered once the write finishes.
+type dataSocket struct {
+	conn    *websocket.Conn
+	writing atomic.Bool
+	pings   atomic.Int64
+}
+
+func acceptDataSocket(w http.ResponseWriter, r *http.Request) (*dataSocket, error) {
+	d := &dataSocket{}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		OnPingReceived: func(context.Context, []byte) bool {
+			d.pings.Add(1)
+			return !d.writing.Load()
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	d.conn = conn
+	return d, nil
+}
+
 // control is one live environment control connection and the sessions waiting for the
 // environment to open their data socket.
 type control struct {
@@ -346,11 +372,11 @@ type control struct {
 	conn        *websocket.Conn
 	mu          sync.Mutex
 	closed      bool
-	pending     map[string]chan *websocket.Conn
+	pending     map[string]chan *dataSocket
 }
 
 func newControl(environment string, conn *websocket.Conn) *control {
-	return &control{environment: environment, conn: conn, pending: map[string]chan *websocket.Conn{}}
+	return &control{environment: environment, conn: conn, pending: map[string]chan *dataSocket{}}
 }
 
 func (c *control) send(msg controlMessage) error {
@@ -368,7 +394,7 @@ func (c *control) send(msg controlMessage) error {
 	return c.conn.Write(ctx, websocket.MessageText, data)
 }
 
-func (c *control) addPending(id string, ch chan *websocket.Conn) bool {
+func (c *control) addPending(id string, ch chan *dataSocket) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -391,7 +417,7 @@ func (c *control) removePending(id string) {
 	delete(c.pending, id)
 }
 
-func (c *control) deliver(id string, conn *websocket.Conn) bool {
+func (c *control) deliver(id string, conn *dataSocket) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -483,13 +509,13 @@ func (h *Hub) handleEnvironmentData(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusGone, "no pending session")
 		return
 	}
-	conn, err := websocket.Accept(w, r, nil)
+	conn, err := acceptDataSocket(w, r)
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(maxDataMessageBytes)
+	conn.conn.SetReadLimit(maxDataMessageBytes)
 	if !ctrl.deliver(session, conn) {
-		conn.CloseNow()
+		conn.conn.CloseNow()
 		return
 	}
 }
@@ -549,13 +575,13 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not allocate session")
 		return
 	}
-	ch := make(chan *websocket.Conn, 1)
+	ch := make(chan *dataSocket, 1)
 	// If this handler leaves before taking the environment socket, close any late arrival.
 	defer func() {
 		select {
 		case c := <-ch:
 			if c != nil {
-				c.CloseNow()
+				c.conn.CloseNow()
 			}
 		default:
 		}
@@ -571,7 +597,7 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 	}
 	timer := time.NewTimer(dialWait)
 	defer timer.Stop()
-	var environmentConn *websocket.Conn
+	var environmentConn *dataSocket
 	select {
 	case c, ok := <-ch:
 		if !ok || c == nil {
@@ -589,47 +615,47 @@ func (h *Hub) handleClientData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !live.attachEnvironment(environmentConn) {
-		environmentConn.CloseNow()
+		environmentConn.conn.CloseNow()
 		writeErr(w, http.StatusServiceUnavailable, "session ended")
 		return
 	}
-	clientConn, err := websocket.Accept(w, r, nil)
+	clientSocket, err := acceptDataSocket(w, r)
 	if err != nil {
-		environmentConn.CloseNow()
+		environmentConn.conn.CloseNow()
 		return
 	}
-	clientConn.SetReadLimit(maxDataMessageBytes)
-	if !live.attachClient(clientConn) {
-		clientConn.CloseNow()
+	clientSocket.conn.SetReadLimit(maxDataMessageBytes)
+	if !live.attachClient(clientSocket) {
+		clientSocket.conn.CloseNow()
 		return
 	}
 	h.logf("session open environment=%s port=%d", environmentName, port)
-	toEnvironment, toClient := h.pair(live.ctx, clientConn, environmentConn)
+	toEnvironment, toClient := h.pair(live.ctx, clientSocket, environmentConn)
 	h.logf("session close environment=%s port=%d client_to_environment=%d environment_to_client=%d", environmentName, port, toEnvironment, toClient)
 }
 
 // pair copies binary messages between the client and environment sockets until either
 // side closes. A clean WebSocket close is passed on to the other side. Any
 // error closes both sockets, which unblocks both copy goroutines.
-func (h *Hub) pair(ctx context.Context, client, environment *websocket.Conn) (toEnvironment, toClient int64) {
+func (h *Hub) pair(ctx context.Context, client, environment *dataSocket) (toEnvironment, toClient int64) {
 	var once sync.Once
 	shutdown := func() {
 		once.Do(func() {
-			client.CloseNow()
-			environment.CloseNow()
+			client.conn.CloseNow()
+			environment.conn.CloseNow()
 		})
 	}
 	defer shutdown()
 
 	var up, down atomic.Int64
 	var wg sync.WaitGroup
-	pump := func(dst, src *websocket.Conn, count *atomic.Int64) {
+	pump := func(dst, src *dataSocket, count *atomic.Int64) {
 		defer wg.Done()
 		clean := false
 		defer func() {
 			if clean {
 				go func() {
-					_ = dst.Close(websocket.StatusNormalClosure, "")
+					_ = dst.conn.Close(websocket.StatusNormalClosure, "")
 					shutdown()
 				}()
 			} else {
@@ -640,24 +666,27 @@ func (h *Hub) pair(ctx context.Context, client, environment *websocket.Conn) (to
 			// Read the whole message before writing any of it. A message that
 			// breaks the limit is rejected, and the peer never sees a finalized
 			// prefix that looks like a complete message.
-			typ, data, err := src.Read(ctx)
+			typ, data, err := src.conn.Read(ctx)
 			if err != nil {
 				status := websocket.CloseStatus(err)
 				clean = status == websocket.StatusNormalClosure || status == websocket.StatusGoingAway
 				if errors.Is(err, websocket.ErrMessageTooBig) {
-					_ = dst.Close(websocket.StatusMessageTooBig, "message too large")
+					_ = dst.conn.Close(websocket.StatusMessageTooBig, "message too large")
 				}
 				return
 			}
 			if typ != websocket.MessageBinary {
-				_ = dst.Close(websocket.StatusUnsupportedData, "binary messages only")
+				_ = dst.conn.Close(websocket.StatusUnsupportedData, "binary messages only")
 				return
 			}
 			if len(data) > maxDataMessageBytes {
-				_ = dst.Close(websocket.StatusMessageTooBig, "message too large")
+				_ = dst.conn.Close(websocket.StatusMessageTooBig, "message too large")
 				return
 			}
-			if err := dst.Write(ctx, websocket.MessageBinary, data); err != nil {
+			dst.writing.Store(true)
+			err = dst.conn.Write(ctx, websocket.MessageBinary, data)
+			dst.writing.Store(false)
+			if err != nil {
 				return
 			}
 			count.Add(int64(len(data)))

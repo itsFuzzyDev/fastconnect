@@ -16,6 +16,7 @@ import (
 
 	"github.com/itsFuzzyDev/fastconnect/internal/hub"
 	"github.com/itsFuzzyDev/fastconnect/internal/identity"
+	"github.com/itsFuzzyDev/fastconnect/internal/tunnel"
 )
 
 func isLoopbackListen(addr string) bool {
@@ -63,7 +64,8 @@ func runHub(args []string) error {
 		return err
 	}
 
-	ln, err := net.Listen("tcp", listen)
+	lc := net.ListenConfig{KeepAliveConfig: tunnel.TCPKeepAliveConfig(), Control: tunnel.TCPControl}
+	ln, err := lc.Listen(context.Background(), "tcp", listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listen, err)
 	}
