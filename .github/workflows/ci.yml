@@ -38,3 +38,32 @@ jobs:
         run: ./scripts/e2e.sh
       - name: Build release targets
         run: ./scripts/build.sh
+
+  soak:
+    name: Soak (${{ matrix.os }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Repeat race tests
+        run: go test -race -count=20 -timeout 15m ./...
+      - name: Repeat end-to-end checks
+        env:
+          E2E_RUNS: "10"
+        run: |
+          for run in $(seq 1 "$E2E_RUNS"); do
+            echo "::group::End-to-end run $run of $E2E_RUNS"
+            FASTCONNECT_E2E_DIR="$RUNNER_TEMP/fastconnect-e2e-$run" ./scripts/e2e.sh
+            echo "::endgroup::"
+          done
