@@ -330,11 +330,27 @@ func (a *environmentAgent) dial(ctx context.Context, session string, port int) {
 	}
 
 	// Only loopback on the environment is ever a target.
-	target, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	target, err := dialTarget(ctx, port)
 	if err != nil {
 		a.logger.Printf("data session port %d: target unavailable: %v", port, err)
 		ws.CloseNow()
 		return
 	}
 	tunnel.RelayWithBackpressure(tlsConn, target, &backpressure)
+}
+
+// dialTarget tries IPv4 loopback first and then IPv6 loopback. Both addresses are
+// fixed literals, so a dial command or hub cannot choose another host.
+func dialTarget(ctx context.Context, port int) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	portText := strconv.Itoa(port)
+	conn, err4 := d.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", portText))
+	if err4 == nil {
+		return conn, nil
+	}
+	conn, err6 := d.DialContext(ctx, "tcp6", net.JoinHostPort("::1", portText))
+	if err6 == nil {
+		return conn, nil
+	}
+	return nil, fmt.Errorf("127.0.0.1: %v; ::1: %w", err4, err6)
 }

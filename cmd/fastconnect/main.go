@@ -33,7 +33,8 @@ Environment access:
   fastconnect fingerprint on the device, then run fastconnect environment allow
   with that fingerprint on the environment. Without --allow-ports, allowed
   devices can reach every loopback port. With it, they can reach only the
-  listed ports.
+  listed ports. Targets are always on environment loopback: the agent tries
+  127.0.0.1 first, then ::1, and never another address.
 
 Removal:
   remove-client and remove-environment invalidate the credential, delete

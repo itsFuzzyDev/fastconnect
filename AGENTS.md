@@ -7,7 +7,7 @@ Instructions for coding agents that change this repository. If you are only depl
 fastconnect is an open-source connection hub built from one Go binary. The same binary runs as three roles:
 
 - `hub`: a small relay on a public address. It pairs clients and environments and copies ciphertext. It also serves the auth API and gives out one-time invites.
-- `environment`: an agent on a machine you want to reach. It dials out to the hub and connects to `127.0.0.1:PORT` services on that machine.
+- `environment`: an agent on a machine you want to reach. It dials out to the hub and connects only to loopback services on that machine, trying `127.0.0.1:PORT` first and then `[::1]:PORT`.
 - client commands on your computer: `login`, `environments`, and `forward` reach an environment through the hub.
 
 Use `environment` for the named endpoint and `host` for the machine. Never bring back `box` or `boxes` as public names. `fastuse` is the old name; the project is `fastconnect`.

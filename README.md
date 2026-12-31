@@ -89,6 +89,8 @@ Each local TCP connection gets its own session. The first number is the local po
 
 By default, an allowed device can reach any port on the environment loopback. To limit access to selected ports, start the agent with `--allow-ports 22,3000`, or pass the same flag to `scripts/install.sh environment`. A request for another port is refused before the agent dials the target. A refused or aborted session resets the local connection so the local app does not mistake it for a completed transfer.
 
+Targets are always on the environment loopback. The agent tries `127.0.0.1` first. If that connection fails, it tries `::1`. It never dials another address. A service bound only to IPv6 loopback works without a proxy on IPv4.
+
 ### Remove access
 
 With the admin token on the hub machine, remove a device or an environment:

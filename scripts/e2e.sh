@@ -265,6 +265,42 @@ cmp -s "$WORK/www/index.txt" "$WORK/got-index.txt" || fail "forwarded body diffe
 grep -Fq "$MARKER" "$WORK/got-index.txt" || fail "forwarded body lacks the unique marker"
 pass "curl through forward returned the exact target body with the unique marker"
 
+# A target bound only to IPv6 loopback is reached after the IPv4 loopback dial is refused.
+cat > "$WORK/v6target.py" <<'PY'
+import socket, sys
+body = open(sys.argv[1], "rb").read()
+srv = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+srv.bind(("::1", 0))
+port = srv.getsockname()[1]
+probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+probe.bind(("127.0.0.1", port))
+probe.close()
+srv.listen(8)
+with open(sys.argv[2], "w") as f:
+    f.write(str(port))
+while True:
+    conn, _ = srv.accept()
+    conn.recv(4096)
+    conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+    conn.close()
+PY
+python3 "$WORK/v6target.py" "$WORK/www/index.txt" "$WORK/v6.port" >"$WORK/v6target.out" 2>"$WORK/v6target.log" &
+V6_PID=$!
+PIDS+=("$V6_PID")
+wait_file "$WORK/v6.port" || { cat "$WORK/v6target.log" >&2; fail "IPv6 loopback target did not start"; }
+IPV6_PORT="$(cat "$WORK/v6.port")"
+LOCAL_V6="$(free_port)"
+"$BIN" forward dev "$LOCAL_V6:$IPV6_PORT" --state "$WORK/client" >"$WORK/forward-v6.out" 2>"$WORK/forward-v6.log" &
+FWD_V6_PID=$!
+PIDS+=("$FWD_V6_PID")
+wait_listen "$WORK/forward-v6.out" "$LOCAL_V6" || { cat "$WORK/forward-v6.log" >&2; fail "forward to the IPv6-only target did not start"; }
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_V6/index.txt" -o "$WORK/got-v6.txt" 2>"$WORK/curl-v6.err"; then
+  cat "$WORK/curl-v6.err" "$WORK/forward-v6.log" "$WORK/environment1.log" >&2
+  fail "forward did not reach a service bound only to IPv6 loopback"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/got-v6.txt" || fail "body through IPv6 loopback differs from target file"
+pass "an allowed device reached a service bound only to IPv6 loopback ::1 after 127.0.0.1 refused"
+
 [ -f "$WORK/client/pins.json" ] || fail "forward did not create pins.json on first use"
 [ "$(perm "$WORK/client/pins.json")" = "600" ] || fail "pins.json is not 0600"
 PIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
