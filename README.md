@@ -133,6 +133,8 @@ On the first connection to an environment, a malicious hub can still try to stan
 
 fastconnect is Go 1.26.2 with one dependency, `github.com/coder/websocket`. Run `./scripts/build.sh` to cross-compile binaries into `dist/`.
 
+GitHub Actions runs the format check, `go vet`, the race tests, `./scripts/e2e.sh`, and `./scripts/build.sh` on Linux and macOS for each push and pull request.
+
 If you are changing the code, read [AGENTS.md](AGENTS.md) for commands and rules. [PROTOCOL.md](PROTOCOL.md) describes the wire format, state, and TLS details. [setup.md](setup.md) is the deployment guide.
 
 ## License
