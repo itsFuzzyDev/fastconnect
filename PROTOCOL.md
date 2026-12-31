@@ -88,7 +88,7 @@ Pin rule for devices:
 - If the environment is not pinned yet, use the listed fingerprint as the expected value for this handshake. On the first successful handshake, save it under the environment name in `pins.json` with mode 0600.
 - If the certificate presented in the handshake has any other fingerprint, the handshake must fail, the session is refused with a clear warning, and nothing is saved. Never silently re-pin.
 
-After the handshake the environment dials TCP `127.0.0.1:PORT` only, never another host. If that dial fails, it closes the inner TLS connection and the data WebSocket for that session only; the control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. Errors close both sides.
+After the handshake the environment dials TCP `127.0.0.1:PORT` only, never another host. If that dial fails, it aborts the data WebSocket for that session only, without a clean TLS shutdown. The control connection and other sessions continue. The environment copies bytes between the TLS session and the target socket. The device copies bytes between the TLS session and the accepted local TCP connection. A clean EOF in one direction is sent as a write-side close to the other side (`CloseWrite` on TCP, close_notify on TLS), and the other direction continues until it also finishes. An error aborts both sides and resets any TCP connection instead of sending a clean EOF. A reset local connection tells the local application that the session failed.
 
 ## Limits and timeouts
 
@@ -99,7 +99,7 @@ After the handshake the environment dials TCP `127.0.0.1:PORT` only, never anoth
 | Concurrent sessions per environment, per device | 32 each |
 | Wait for the environment data socket after dial | 10 seconds |
 | Control heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both hub and environment send pings |
-| Data heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both environment and device send pings |
+| Data heartbeat | Ping every 15 seconds; both environment and device send pings. A missed pong closes the socket only when no relay write is in progress. A blocked write keeps the socket open while pings continue. After the write finishes, the next missed pong closes it. A failed ping write closes the socket immediately. |
 | Data WebSocket message at the hub | 1 MiB |
 | Control WebSocket message at the hub | 4096 bytes |
 | HTTP JSON request body | 4096 bytes |
