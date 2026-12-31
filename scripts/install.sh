@@ -21,17 +21,18 @@ usage() {
   cat <<'EOF'
 Usage:
   sudo ./scripts/install.sh hub
-  sudo ./scripts/install.sh environment [INVITE]
+  sudo ./scripts/install.sh environment [INVITE] [--allow-ports 22,3000]
   ./scripts/install.sh --dry-run hub
-  ./scripts/install.sh --dry-run environment [INVITE]
+  ./scripts/install.sh --dry-run environment [INVITE] [--allow-ports 22,3000]
 
 Modes:
   hub          install and start the fastconnect hub on Linux with systemd
   environment  install and start the fastconnect environment agent
 
 Options:
-  --dry-run    print the plan and unit files without changing this machine
-  -h, --help   show this help
+  --dry-run                 print the plan and unit files without changing this machine
+  --allow-ports LIST        environment only: allow only these loopback ports, such as 22,3000
+  -h, --help                show this help
 
 The environment mode uses FASTCONNECT_USER or SUDO_USER as the target user.
 Set FASTCONNECT_TARGET_HOME to override that user's home directory.
@@ -62,6 +63,8 @@ fi
 MODE=$1
 shift
 INVITE=""
+ALLOW_PORTS=""
+ALLOW_PORTS_SET=0
 case "$MODE" in
   hub)
     if [ $# -ne 0 ]; then
@@ -71,16 +74,45 @@ case "$MODE" in
     fi
     ;;
   environment)
-    if [ $# -gt 1 ]; then
-      echo "install.sh: environment takes at most one invite" >&2
-      usage >&2
-      exit 2
-    fi
-    if [ $# -eq 1 ]; then
+    while [ $# -gt 0 ]; do
       case "$1" in
+        --allow-ports)
+          if [ $# -lt 2 ]; then
+            echo "install.sh: --allow-ports needs a list" >&2
+            usage >&2
+            exit 2
+          fi
+          ALLOW_PORTS=$2
+          ALLOW_PORTS_SET=1
+          shift 2
+          ;;
+        --allow-ports=*)
+          ALLOW_PORTS=${1#*=}
+          ALLOW_PORTS_SET=1
+          shift
+          ;;
         -*) echo "install.sh: unknown option $1" >&2; usage >&2; exit 2 ;;
+        *)
+          if [ -n "$INVITE" ]; then
+            echo "install.sh: environment takes at most one invite" >&2
+            usage >&2
+            exit 2
+          fi
+          INVITE=$1
+          shift
+          ;;
       esac
-      INVITE=$1
+    done
+    if [ "$ALLOW_PORTS_SET" -eq 1 ]; then
+      if [[ ! "$ALLOW_PORTS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+        die "--allow-ports needs comma-separated ports from 1 to 65535"
+      fi
+      IFS=, read -ra _allow_ports <<< "$ALLOW_PORTS"
+      for _port in "${_allow_ports[@]}"; do
+        if [[ ! "$_port" =~ ^0*([1-9][0-9]{0,4})$ ]] || [ "${BASH_REMATCH[1]}" -gt 65535 ]; then
+          die "--allow-ports needs comma-separated ports from 1 to 65535"
+        fi
+      done
     fi
     ;;
   *)
@@ -233,6 +265,10 @@ EOF
 }
 
 render_environment_unit() {
+  local exec_start="$BIN environment --state $ENV_STATE"
+  if [ -n "$ALLOW_PORTS" ]; then
+    exec_start="$exec_start --allow-ports $ALLOW_PORTS"
+  fi
   cat <<EOF
 [Unit]
 Description=fastconnect environment
@@ -243,7 +279,7 @@ After=network-online.target
 Type=simple
 User=$TARGET_USER
 Environment=HOME=$TARGET_HOME
-ExecStart=$BIN environment --state $ENV_STATE
+ExecStart=$exec_start
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

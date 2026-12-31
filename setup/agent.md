@@ -18,14 +18,16 @@ My setup details:
 Instructions:
 Read setup.md in the fastconnect repository and follow the pages for each role. Your goal is:
 - a hub at https://[hub website], running as fastconnect-hub.service and healthy;
-- an environment named [environment name], enrolled and online as fastconnect-environment.service;
+- an environment named [environment name], enrolled and online as fastconnect-environment.service, with a local allowlist that refuses every unapproved device;
 - a client invite ready for [client name].
 
 Use [other info] as extra context about my machines, access, DNS, or network. Ignore it when it says none. If a fact you need is missing, ask me. Do not ask me to run commands you can run yourself. Ask me only for facts that you cannot find.
 
 Use sudo where you need it. Check that [hub website] resolves to the hub machine and that TCP ports 80 and 443 can reach it before you set up Caddy. Install Caddy if it is missing. Do not overwrite an existing reverse proxy configuration or firewall rules that you do not understand. Tell me what blocks you. Never expose port 8787 to the internet.
 
-On the hub machine, run scripts/install.sh hub. Read the admin token from /etc/fastconnect/hub.env only as root. Use it to create the invites. On the environment machine, run scripts/install.sh environment with the environment invite. Change a machine only after I confirm that it is the right one. If the [client name] computer is under your control, run fastconnect login there. If not, give me the exact login command with the client invite. Keep secrets out of your reply and out of world-readable files. Put them in a file with mode 600 and give me the path.
+On the hub machine, run scripts/install.sh hub. Read the admin token from /etc/fastconnect/hub.env only as root. Use it to create the invites. On the environment machine, run scripts/install.sh environment with the environment invite. If [other info] asks for limited ports, pass --allow-ports with that comma-separated list to scripts/install.sh environment. Change a machine only after I confirm that it is the right one. If the [client name] computer is under your control, run fastconnect login there. If not, give me the exact login command with the client invite. Keep secrets out of your reply and out of world-readable files. Put them in a file with mode 600 and give me the path.
+
+The environment starts with an empty allowlist and refuses every device. After login succeeds on the [client name] computer, run fastconnect fingerprint there to print its full device fingerprint. On the environment machine, as the normal user that runs the service, run fastconnect environment allow with that fingerprint. If you cannot control the [client name] computer, give me the exact allow command to run after login. Never add a fingerprint that the hub sends. Use only the value printed on the logged-in device or a value I give you. Do not say access works until a session from [client name] reaches the intended port. An access denied error means the fingerprint is missing from the local allowlist; a port denied error means --allow-ports does not include that port.
 
 Do not say it works until both systemd services are active and fastconnect environments shows [environment name] online. If the hub is behind NAT or CGNAT and has no usable inbound path, stop and explain my options in plain words. Do not change my network.
 ```

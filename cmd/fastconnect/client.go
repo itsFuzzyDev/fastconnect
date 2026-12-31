@@ -298,6 +298,27 @@ func forwardConn(ctx context.Context, cfg savedConfig, id *identity.Identity, pi
 		ws.CloseNow()
 		return
 	}
+	status, err := readInnerStatus(tlsConn)
+	if err != nil {
+		logger.Printf("environment %q port %d: no access answer from the environment: %v", environmentName, remotePort, err)
+		ws.CloseNow()
+		return
+	}
+	switch status {
+	case innerReady:
+	case innerDenyFingerprint:
+		logger.Printf("environment %q port %d: access denied for this device. Ask the environment owner to allow fingerprint %s with: fastconnect environment allow %s", environmentName, remotePort, id.Fingerprint, id.Fingerprint)
+		ws.CloseNow()
+		return
+	case innerDenyPort:
+		logger.Printf("environment %q port %d: access denied. The environment does not allow port %d. Add it to --allow-ports on the environment.", environmentName, remotePort, remotePort)
+		ws.CloseNow()
+		return
+	default:
+		logger.Printf("environment %q port %d: environment sent unknown session status %d", environmentName, remotePort, status)
+		ws.CloseNow()
+		return
+	}
 	if err := pins.remember(environmentName, expected); err != nil {
 		var mm *identity.PinMismatchError
 		if errors.As(err, &mm) {

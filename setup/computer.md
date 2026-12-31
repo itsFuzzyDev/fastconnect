@@ -43,10 +43,19 @@ Copy the printed invite URL. It works once and expires after 10 minutes. On your
 
 ```sh
 fastconnect login '<client-invite>'
+fastconnect fingerprint
 fastconnect environments
 ```
 
-The second command lists enrolled environments. The environment you set up should say `online`. If it says `offline`, check the environment service first.
+`login` prints the device's full fingerprint. The `fingerprint` command prints it again later. On the environment machine, as the normal user that runs the agent, allow that fingerprint:
+
+```sh
+fastconnect environment allow <fingerprint>
+```
+
+The environment refuses this device until its fingerprint is in the local allowlist. On a refused session, `forward` logs `access denied`, prints the same fingerprint, and resets the local connection. The environment logs the refused fingerprint. Changes to the allowlist apply to new sessions without a restart.
+
+The `environments` command lists enrolled environments. The environment you set up should say `online`. If it says `offline`, check the environment service first. Being listed as `online` does not allow this device yet. You must add its fingerprint on the environment.
 
 ## 3. Forward a port
 
@@ -57,7 +66,9 @@ Pick the service you want to reach on the environment loopback. The first port i
 | Web service on environment port 3000 | `fastconnect forward my-environment 8080:3000` | Open `http://127.0.0.1:8080` |
 | SSH on the environment | `fastconnect forward my-environment 2222:22` | Run `ssh -p 2222 you@127.0.0.1` |
 
-Each local TCP connection gets its own session. A dropped session does not resume. A new local connection opens a new session.
+Each local TCP connection gets its own session. A dropped session does not resume. A new local connection opens a new session. A refused or aborted session resets the local connection so a local app cannot mistake it for a complete transfer.
+
+If `forward` reports `access denied`, the environment does not allow this device's fingerprint. Run `fastconnect fingerprint` here and allow that value on the environment. If it reports that the port is not allowed, the environment started with `--allow-ports` and the list does not include that port. The environment owner must add it there.
 
 > [!TIP]
 > The local listener binds to `127.0.0.1` on your computer. Other machines cannot use it. Use `--state DIR` on any command to move its state, or set `FASTCONNECT_HOME` to replace `~/.config/fastconnect`.

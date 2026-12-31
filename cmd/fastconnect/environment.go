@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"syscall"
 	"time"
@@ -25,15 +26,29 @@ import (
 )
 
 func runEnvironment(args []string) error {
-	p, err := parseFlags(args, []string{"state"}, []string{"enroll-only"})
+	p, err := parseFlags(args, []string{"state", "allow-ports"}, []string{"enroll-only"})
 	if err != nil {
 		return err
 	}
+	if len(p.pos) > 0 {
+		switch p.pos[0] {
+		case "allow", "remove", "clients":
+			return runEnvironmentAccess(p.pos, p)
+		}
+	}
 	if len(p.pos) > 1 {
-		return errors.New("usage: fastconnect environment [INVITE] [--enroll-only] [--state DIR]")
+		return errors.New("usage: fastconnect environment [INVITE] [--allow-ports 22,3000] [--enroll-only] [--state DIR]")
 	}
 	if p.bools["enroll-only"] && len(p.pos) != 1 {
 		return errors.New("--enroll-only needs an invite")
+	}
+	rawPorts, portsGiven := p.vals["allow-ports"]
+	if portsGiven && rawPorts == "" {
+		return errors.New("--allow-ports needs comma-separated ports from 1 to 65535")
+	}
+	allowedPorts, err := parseAllowPorts(rawPorts)
+	if err != nil {
+		return err
 	}
 	dir, err := stateDir("environment", p.vals["state"])
 	if err != nil {
@@ -88,7 +103,77 @@ func runEnvironment(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runEnvironmentLoop(ctx, cfg, id, log.New(os.Stderr, "fastconnect environment: ", log.LstdFlags))
+	return runEnvironmentLoop(ctx, &environmentAgent{
+		cfg:          cfg,
+		id:           id,
+		dir:          dir,
+		allowedPorts: allowedPorts,
+		logger:       log.New(os.Stderr, "fastconnect environment: ", log.LstdFlags),
+	})
+}
+
+func runEnvironmentAccess(pos []string, p *parsedFlags) error {
+	if p.bools["enroll-only"] {
+		return errors.New("--enroll-only works only with an environment invite")
+	}
+	if _, ok := p.vals["allow-ports"]; ok {
+		return errors.New("--allow-ports works only when the environment service starts")
+	}
+	dir, err := stateDir("environment", p.vals["state"])
+	if err != nil {
+		return err
+	}
+	switch pos[0] {
+	case "allow", "remove":
+		if len(pos) != 2 {
+			return fmt.Errorf("usage: fastconnect environment %s FINGERPRINT [--state DIR]", pos[0])
+		}
+		fp := pos[1]
+		if pos[0] == "allow" {
+			added, err := addAllowedClient(dir, fp)
+			if err != nil {
+				return err
+			}
+			if added {
+				fmt.Printf("allowed %s\n", fp)
+			} else {
+				fmt.Printf("already allowed %s\n", fp)
+			}
+			return nil
+		}
+		removed, err := removeAllowedClient(dir, fp)
+		if err != nil {
+			return err
+		}
+		if removed {
+			fmt.Printf("removed %s\n", fp)
+		} else {
+			fmt.Printf("not allowed %s\n", fp)
+		}
+		return nil
+	case "clients":
+		if len(pos) != 1 {
+			return errors.New("usage: fastconnect environment clients [--state DIR]")
+		}
+		clients, err := readAllowedClients(dir)
+		if err != nil {
+			return err
+		}
+		if len(clients) == 0 {
+			fmt.Println("no allowed clients")
+			return nil
+		}
+		list := make([]string, 0, len(clients))
+		for fp := range clients {
+			list = append(list, fp)
+		}
+		sort.Strings(list)
+		for _, fp := range list {
+			fmt.Println(fp)
+		}
+		return nil
+	}
+	return nil
 }
 
 // jitter returns a random wait in [d/2, d].
@@ -100,13 +185,21 @@ func jitter(d time.Duration) time.Duration {
 	return half + time.Duration(rand.Int64N(int64(half)+1))
 }
 
-func runEnvironmentLoop(ctx context.Context, cfg savedConfig, id *identity.Identity, logger *log.Logger) error {
+type environmentAgent struct {
+	cfg          savedConfig
+	id           *identity.Identity
+	dir          string
+	allowedPorts map[int]bool
+	logger       *log.Logger
+}
+
+func runEnvironmentLoop(ctx context.Context, a *environmentAgent) error {
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		connected, err := runEnvironmentControl(ctx, cfg, id, logger)
+		connected, err := a.control(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -114,7 +207,7 @@ func runEnvironmentLoop(ctx context.Context, cfg savedConfig, id *identity.Ident
 			backoff = time.Second
 		}
 		wait := jitter(backoff)
-		logger.Printf("control connection ended (%v); reconnecting in %s", err, wait.Round(10*time.Millisecond))
+		a.logger.Printf("control connection ended (%v); reconnecting in %s", err, wait.Round(10*time.Millisecond))
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -129,16 +222,16 @@ func runEnvironmentLoop(ctx context.Context, cfg savedConfig, id *identity.Ident
 	}
 }
 
-// runEnvironmentControl holds one control connection and starts a data session for
-// each dial command. It reports whether the WebSocket upgrade succeeded.
-func runEnvironmentControl(root context.Context, cfg savedConfig, id *identity.Identity, logger *log.Logger) (bool, error) {
-	ws, err := tunnel.DialWS(root, cfg.Hub, "/v1/environment/control", cfg.Token)
+// control holds one control connection and starts a data session for each dial
+// command. It reports whether the WebSocket upgrade succeeded.
+func (a *environmentAgent) control(root context.Context) (bool, error) {
+	ws, err := tunnel.DialWS(root, a.cfg.Hub, "/v1/environment/control", a.cfg.Token)
 	if err != nil {
 		return false, err
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(4096)
-	logger.Printf("connected to %s as environment %q", cfg.Hub, cfg.Name)
+	a.logger.Printf("connected to %s as environment %q", a.cfg.Hub, a.cfg.Name)
 	hbCtx, stopHB := context.WithCancel(root)
 	defer stopHB()
 	go tunnel.KeepAlive(hbCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout)
@@ -162,10 +255,10 @@ func runEnvironmentControl(root context.Context, cfg savedConfig, id *identity.I
 			continue
 		}
 		if !validSessionID(msg.Session) || msg.Port < 1 || msg.Port > 65535 {
-			logger.Printf("ignoring dial command with invalid session or port")
+			a.logger.Printf("ignoring dial command with invalid session or port")
 			continue
 		}
-		go handleEnvironmentDial(root, cfg, id, msg.Session, msg.Port, logger)
+		go a.dial(root, msg.Session, msg.Port)
 	}
 }
 
@@ -184,10 +277,10 @@ func validSessionID(id string) bool {
 	return true
 }
 
-func handleEnvironmentDial(ctx context.Context, cfg savedConfig, id *identity.Identity, session string, port int, logger *log.Logger) {
-	ws, err := tunnel.DialWS(ctx, cfg.Hub, "/v1/environment/data?session="+url.QueryEscape(session), cfg.Token)
+func (a *environmentAgent) dial(ctx context.Context, session string, port int) {
+	ws, err := tunnel.DialWS(ctx, a.cfg.Hub, "/v1/environment/data?session="+url.QueryEscape(session), a.cfg.Token)
 	if err != nil {
-		logger.Printf("data session port %d: %v", port, err)
+		a.logger.Printf("data session port %d: %v", port, err)
 		return
 	}
 	defer ws.CloseNow()
@@ -197,12 +290,41 @@ func handleEnvironmentDial(ctx context.Context, cfg savedConfig, id *identity.Id
 	go tunnel.KeepAliveData(hbCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, backpressure.Active)
 
 	raw := websocket.NetConn(ctx, ws, websocket.MessageBinary)
-	tlsConn := tls.Server(raw, id.ServerConfig())
+	tlsConn := tls.Server(raw, a.id.ServerConfig())
 	hctx, cancel := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
 	err = tlsConn.HandshakeContext(hctx)
 	cancel()
 	if err != nil {
-		logger.Printf("data session port %d: inner TLS handshake failed: %v", port, err)
+		a.logger.Printf("data session port %d: inner TLS handshake failed: %v", port, err)
+		ws.CloseNow()
+		return
+	}
+	state := tlsConn.ConnectionState()
+	fingerprint, err := identity.PeerFingerprint(&state)
+	if err != nil {
+		a.logger.Printf("data session port %d: cannot identify client: %v", port, err)
+		ws.CloseNow()
+		return
+	}
+	allowed, err := readAllowedClients(a.dir)
+	status := innerReady
+	if err != nil {
+		a.logger.Printf("data session port %d: refused client fingerprint %s: %v", port, fingerprint, err)
+		status = innerDenyFingerprint
+	} else if !allowed[fingerprint] {
+		a.logger.Printf("data session port %d: refused client fingerprint %s: not in local allowlist", port, fingerprint)
+		status = innerDenyFingerprint
+	} else if a.allowedPorts != nil && !a.allowedPorts[port] {
+		a.logger.Printf("data session port %d: refused allowed client fingerprint %s: port not in --allow-ports", port, fingerprint)
+		status = innerDenyPort
+	}
+	if status != innerReady {
+		_ = sendInnerStatus(tlsConn, status)
+		tlsConn.Close()
+		return
+	}
+	if err := sendInnerStatus(tlsConn, innerReady); err != nil {
+		a.logger.Printf("data session port %d: cannot answer client: %v", port, err)
 		ws.CloseNow()
 		return
 	}
@@ -210,7 +332,7 @@ func handleEnvironmentDial(ctx context.Context, cfg savedConfig, id *identity.Id
 	// Only loopback on the environment is ever a target.
 	target, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
-		logger.Printf("data session port %d: target unavailable: %v", port, err)
+		a.logger.Printf("data session port %d: target unavailable: %v", port, err)
 		ws.CloseNow()
 		return
 	}

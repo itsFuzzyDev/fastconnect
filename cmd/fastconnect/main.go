@@ -15,11 +15,22 @@ Usage:
   fastconnect hub [--listen :8787] [--tls-cert FILE --tls-key FILE] [--state DIR] [--admin-token TOKEN] [--insecure]
   fastconnect add-environment NAME --hub URL [--admin TOKEN]
   fastconnect add-client NAME --hub URL [--admin TOKEN]
-  fastconnect environment '<invite>' [--enroll-only] [--state DIR]
-  fastconnect environment [--state DIR]
+  fastconnect environment '<invite>' [--allow-ports 22,3000] [--enroll-only] [--state DIR]
+  fastconnect environment [--allow-ports 22,3000] [--state DIR]
+  fastconnect environment allow FINGERPRINT [--state DIR]
+  fastconnect environment remove FINGERPRINT [--state DIR]
+  fastconnect environment clients [--state DIR]
   fastconnect login '<invite>' [--state DIR]
+  fastconnect fingerprint [--state DIR]
   fastconnect environments [--state DIR]
   fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
+
+Environment access:
+  An environment refuses every device until you add its fingerprint. Run
+  fastconnect fingerprint on the device, then run fastconnect environment allow
+  with that fingerprint on the environment. Without --allow-ports, allowed
+  devices can reach every loopback port. With it, they can reach only the
+  listed ports.
 
 Environment:
   FASTCONNECT_ADMIN_TOKEN      used by add-environment and add-client when --admin is not given
@@ -53,6 +64,8 @@ func run(cmd string, args []string) error {
 		return runEnvironment(args)
 	case "login":
 		return runLogin(args)
+	case "fingerprint":
+		return runFingerprint(args)
 	case "environments":
 		return runEnvironments(args)
 	case "forward":

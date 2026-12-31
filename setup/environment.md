@@ -2,7 +2,7 @@
 
 [Start here](../setup.md) | [Hub](hub.md) | **Environment** | [Your computer](computer.md) | [Agent prompt](agent.md)
 
-An environment is a named endpoint on a machine you want to reach. Its agent dials out to the hub and reaches services on that machine's loopback. The environment needs no inbound ports.
+An environment is a named endpoint on a machine you want to reach. Its agent dials out to the hub and reaches services on that machine's loopback. The environment needs no inbound ports. It refuses every device until you add that device's fingerprint on the environment machine.
 
 ## 1. Make an environment invite
 
@@ -37,18 +37,45 @@ Run it from your normal user with `sudo`, not as the root user. The script sets 
 
 The script enrolls first. Only after enrollment succeeds does it write and start the systemd unit.
 
-## 3. Check the service
+To limit which loopback ports allowed devices can reach, add `--allow-ports` with a comma-separated list:
+
+```sh
+sudo ./scripts/install.sh environment '<environment-invite>' --allow-ports 22,3000
+```
+
+Without that flag, allowed devices can reach every loopback port. With it, a request for another port is refused before the agent dials the target.
+
+## 3. Allow your device
+
+A new environment refuses every device. After you log in on your computer, run there:
+
+```sh
+fastconnect fingerprint
+```
+
+Copy the 64-character fingerprint it prints. On the environment machine, as the same normal user that runs the service, run:
+
+```sh
+fastconnect environment allow <fingerprint>
+fastconnect environment clients
+```
+
+The second command lists the allowed fingerprints. The running service reads this local list for each new session. It needs no restart after you add or remove an entry. To remove access for new sessions, run `fastconnect environment remove <fingerprint>` as that same user.
+
+The hub cannot add entries to this list. Add only fingerprints you read from your own logged-in devices.
+
+## 4. Check the service
 
 ```sh
 systemctl status fastconnect-environment --no-pager
 sudo journalctl -u fastconnect-environment -n 50 --no-pager
 ```
 
-To follow the logs live, run `sudo journalctl -u fastconnect-environment -f`. Press Ctrl-C to stop. After you log in on your computer, `fastconnect environments` should list `my-environment` as `online`.
+To follow the logs live, run `sudo journalctl -u fastconnect-environment -f`. Press Ctrl-C to stop. After you log in on your computer, `fastconnect environments` should list `my-environment` as `online`. After you allow the device fingerprint, a `fastconnect forward` session should reach the target.
 
 ## Restarts and updates
 
-Later starts reuse the saved enrollment. Run `sudo ./scripts/install.sh environment` with no invite. To update, pull the new code in the checkout and run that command again.
+Later starts reuse the saved enrollment. Run `sudo ./scripts/install.sh environment` with no invite. To update, pull the new code in the checkout and run that command again. Pass `--allow-ports` again on later installs to keep a port limit. Without the flag, the rewritten unit allows every loopback port.
 
 > [!NOTE]
 > fastconnect does not install CuaCode or its provider keys. Install those on this machine yourself. For a terminal on a headless machine, install an SSH server there, then forward port 22 from the [computer page](computer.md).
@@ -67,7 +94,7 @@ cd fastconnect
 dist/fastconnect-darwin-arm64 environment '<environment-invite>'
 ```
 
-The command enrolls, saves state in `~/.config/fastconnect/environment`, and reconnects in the foreground. Press Ctrl-C to stop it. To start it again from saved config, run `dist/fastconnect-darwin-arm64 environment`.
+The command enrolls, saves state in `~/.config/fastconnect/environment`, and reconnects in the foreground. Press Ctrl-C to stop it. To start it again from saved config, run `dist/fastconnect-darwin-arm64 environment`. Add `--allow-ports 22,3000` to either command to limit the allowed loopback ports. Run `dist/fastconnect-darwin-arm64 environment allow <fingerprint>` as the same user to allow a device.
 
 </details>
 

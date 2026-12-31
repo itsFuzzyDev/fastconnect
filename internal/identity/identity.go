@@ -180,8 +180,8 @@ func Load(dir string) (*Identity, error) {
 }
 
 // ServerConfig asks for a client certificate and accepts any self-signed one.
-// The hub decides which devices may connect; the environment only needs proof that
-// the peer holds a key, and can record the peer fingerprint from the handshake.
+// TLS proves that the peer holds its key. The environment checks the certificate
+// fingerprint against its local allowlist before it dials a target.
 func (id *Identity) ServerConfig() *tls.Config {
 	return &tls.Config{
 		Certificates:     []tls.Certificate{id.Cert},
