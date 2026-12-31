@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +42,63 @@ func KeepAlive(ctx context.Context, conn *websocket.Conn, interval, wait time.Du
 			err := conn.Ping(pctx)
 			cancel()
 			if err != nil {
+				conn.CloseNow()
+				return err
+			}
+		}
+	}
+}
+
+// Backpressure records when a relay direction is blocked in a socket write.
+// While a write is blocked, its relay goroutine cannot read WebSocket control
+// frames, so a missed pong does not prove that the peer is dead.
+type Backpressure struct {
+	mu     sync.Mutex
+	active int
+}
+
+func (b *Backpressure) beginWrite() {
+	b.mu.Lock()
+	b.active++
+	b.mu.Unlock()
+}
+
+func (b *Backpressure) endWrite() {
+	b.mu.Lock()
+	b.active--
+	b.mu.Unlock()
+}
+
+// Active reports whether any relay write is in progress now.
+func (b *Backpressure) Active() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.active > 0
+}
+
+// KeepAliveData sends pings on a data socket. It tolerates a missed pong while
+// stalled reports a blocked relay write, because pongs cannot be read then. A
+// failed ping write or a missed pong without backpressure closes the socket.
+// Once a blocked write finishes, the next ping must get a pong in time.
+func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration, stalled func() bool) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			pctx, cancel := context.WithTimeout(ctx, wait)
+			err := conn.Ping(pctx)
+			timedOut := errors.Is(pctx.Err(), context.DeadlineExceeded)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if timedOut && stalled != nil && stalled() {
+					continue
+				}
 				conn.CloseNow()
 				return err
 			}
@@ -107,39 +165,79 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
+// Reset closes conn and sends a TCP reset instead of a clean end-of-stream
+// when conn is a TCP connection.
+func Reset(conn net.Conn) {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
 // Relay copies bytes both ways until both directions finish. A clean EOF is
 // passed on as a write-side close so the peer can still send its remaining
-// data. Any error tears down both connections.
+// data. Any error tears down both connections and resets a TCP peer so the
+// aborted session cannot look like a complete transfer.
 func Relay(a, b net.Conn) (aToB, bToA int64) {
+	return RelayWithBackpressure(a, b, nil)
+}
+
+// RelayWithBackpressure is Relay with write blocking reported to bp.
+func RelayWithBackpressure(a, b net.Conn, bp *Backpressure) (aToB, bToA int64) {
 	var once sync.Once
-	abort := func() {
+	closeBoth := func(reset bool) {
 		once.Do(func() {
+			if reset {
+				Reset(a)
+				Reset(b)
+				return
+			}
 			a.Close()
 			b.Close()
 		})
 	}
+	abort := func() {
+		closeBoth(true)
+	}
 	var wg sync.WaitGroup
 	copyDir := func(dst, src net.Conn, n *int64) {
 		defer wg.Done()
-		var err error
-		*n, err = io.Copy(dst, src)
-		if err != nil {
-			abort()
-			return
-		}
-		cw, ok := dst.(closeWriter)
-		if !ok {
-			abort()
-			return
-		}
-		if err := cw.CloseWrite(); err != nil {
-			abort()
+		buf := make([]byte, 32*1024)
+		for {
+			nr, readErr := src.Read(buf)
+			if nr > 0 {
+				if bp != nil {
+					bp.beginWrite()
+				}
+				nw, writeErr := dst.Write(buf[:nr])
+				if bp != nil {
+					bp.endWrite()
+				}
+				*n += int64(nw)
+				if writeErr != nil || nw != nr {
+					abort()
+					return
+				}
+			}
+			if readErr != nil {
+				// Only an exact io.EOF is a clean end-of-stream. WebSocket and
+				// TLS errors can wrap io.EOF, and those are aborted sessions.
+				if readErr != io.EOF {
+					abort()
+					return
+				}
+				cw, ok := dst.(closeWriter)
+				if !ok || cw.CloseWrite() != nil {
+					abort()
+				}
+				return
+			}
 		}
 	}
 	wg.Add(2)
 	go copyDir(b, a, &aToB)
 	go copyDir(a, b, &bToA)
 	wg.Wait()
-	abort()
+	closeBoth(false)
 	return aToB, bToA
 }

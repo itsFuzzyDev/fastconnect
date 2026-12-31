@@ -225,7 +225,14 @@ func runForward(args []string) error {
 // forwardConn gives one accepted local TCP connection its own hub session to
 // the chosen loopback port on the environment.
 func forwardConn(ctx context.Context, cfg savedConfig, id *identity.Identity, pins *pinStore, environmentName string, remotePort int, local net.Conn, logger *log.Logger) {
-	defer local.Close()
+	reachedRelay := false
+	defer func() {
+		if reachedRelay {
+			local.Close()
+			return
+		}
+		tunnel.Reset(local)
+	}()
 
 	listCtx, cancelList := context.WithTimeout(ctx, tunnel.HandshakeTimeout)
 	list, err := listEnvironments(listCtx, cfg)
@@ -268,7 +275,8 @@ func forwardConn(ctx context.Context, cfg savedConfig, id *identity.Identity, pi
 	}
 	sessCtx, cancelSess := context.WithCancel(ctx)
 	defer cancelSess()
-	go tunnel.KeepAlive(sessCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout)
+	var backpressure tunnel.Backpressure
+	go tunnel.KeepAliveData(sessCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, backpressure.Active)
 	raw := websocket.NetConn(sessCtx, ws, websocket.MessageBinary)
 	tlsCfg, err := id.ClientConfig(expected)
 	if err != nil {
@@ -303,5 +311,6 @@ func forwardConn(ctx context.Context, cfg savedConfig, id *identity.Identity, pi
 	if !pinned {
 		logger.Printf("pinned environment %q fingerprint %s on first use", environmentName, expected[:16])
 	}
-	tunnel.Relay(tlsConn, local)
+	reachedRelay = true
+	tunnel.RelayWithBackpressure(tlsConn, local, &backpressure)
 }

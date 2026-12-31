@@ -193,7 +193,8 @@ func handleEnvironmentDial(ctx context.Context, cfg savedConfig, id *identity.Id
 	defer ws.CloseNow()
 	hbCtx, stopHB := context.WithCancel(ctx)
 	defer stopHB()
-	go tunnel.KeepAlive(hbCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout)
+	var backpressure tunnel.Backpressure
+	go tunnel.KeepAliveData(hbCtx, ws, tunnel.HeartbeatInterval, tunnel.HeartbeatTimeout, backpressure.Active)
 
 	raw := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	tlsConn := tls.Server(raw, id.ServerConfig())
@@ -210,9 +211,8 @@ func handleEnvironmentDial(ctx context.Context, cfg savedConfig, id *identity.Id
 	target, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		logger.Printf("data session port %d: target unavailable: %v", port, err)
-		tlsConn.Close()
 		ws.CloseNow()
 		return
 	}
-	tunnel.Relay(tlsConn, target)
+	tunnel.RelayWithBackpressure(tlsConn, target, &backpressure)
 }

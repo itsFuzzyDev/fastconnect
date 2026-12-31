@@ -4,9 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -140,5 +144,262 @@ func TestDialWSUsesHybridPostQuantumOuterTLS(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("server saw no TLS connection state")
+	}
+}
+
+type halfCloseConn struct {
+	net.Conn
+}
+
+func (c halfCloseConn) CloseWrite() error {
+	return c.Close()
+}
+
+func TestRelaySurvivesPausedReader(t *testing.T) {
+	const interval = 20 * time.Millisecond
+	const wait = 35 * time.Millisecond
+	const first = "before pause"
+	const second = "after pause"
+
+	sendAfter := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		go func() {
+			for {
+				if _, _, err := conn.Read(context.Background()); err != nil {
+					return
+				}
+			}
+		}()
+		if err := conn.Write(context.Background(), websocket.MessageBinary, []byte(first)); err != nil {
+			return
+		}
+		<-sendAfter
+		_ = conn.Write(context.Background(), websocket.MessageBinary, []byte(second))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	raw := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	localApp, relayLocal := net.Pipe()
+	defer localApp.Close()
+
+	var bp Backpressure
+	kaDone := make(chan error, 1)
+	go func() {
+		kaDone <- KeepAliveData(ctx, ws, interval, wait, bp.Active)
+	}()
+	relayDone := make(chan struct{})
+	go func() {
+		RelayWithBackpressure(halfCloseConn{raw}, relayLocal, &bp)
+		close(relayDone)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !bp.Active() {
+		if time.Now().After(deadline) {
+			t.Fatal("relay never blocked writing to the paused reader")
+		}
+		select {
+		case <-relayDone:
+			t.Fatal("relay ended before the reader paused")
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Stay paused through many heartbeat intervals and timeouts.
+	pauseUntil := time.Now().Add(8 * (interval + wait))
+	for time.Now().Before(pauseUntil) {
+		select {
+		case err := <-kaDone:
+			t.Fatalf("data keepalive stopped during the reader pause: %v", err)
+		case <-relayDone:
+			t.Fatal("relay stopped during the reader pause")
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	localApp.SetReadDeadline(time.Now().Add(2 * time.Second))
+	gotFirst := make([]byte, len(first))
+	if _, err := io.ReadFull(localApp, gotFirst); err != nil || string(gotFirst) != first {
+		t.Fatalf("first message after pause: %q err=%v", gotFirst, err)
+	}
+	close(sendAfter)
+	gotSecond := make([]byte, len(second))
+	if _, err := io.ReadFull(localApp, gotSecond); err != nil || string(gotSecond) != second {
+		t.Fatalf("second message after pause: %q err=%v", gotSecond, err)
+	}
+	select {
+	case err := <-kaDone:
+		t.Fatalf("data keepalive stopped after the pause: %v", err)
+	default:
+	}
+
+	cancel()
+	localApp.Close()
+	ws.CloseNow()
+	select {
+	case <-relayDone:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not stop after close")
+	}
+	select {
+	case <-kaDone:
+	case <-time.After(time.Second):
+		t.Fatal("data keepalive did not stop after close")
+	}
+}
+
+func tcpPair(t *testing.T) (relaySide, peerSide *net.TCPConn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan *net.TCPConn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn.(*net.TCPConn)
+		}
+	}()
+	dialed, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-accepted
+	t.Cleanup(func() {
+		dialed.Close()
+		server.Close()
+	})
+	return server, dialed.(*net.TCPConn)
+}
+
+func TestRelayResetsTCPPeerOnAbort(t *testing.T) {
+	aRelay, aPeer := net.Pipe()
+	bRelay, bPeer := tcpPair(t)
+	done := make(chan struct{})
+	go func() {
+		Relay(aRelay, bRelay)
+		close(done)
+	}()
+	// Closing the net.Pipe end gives the relay read and write errors.
+	aRelay.Close()
+	defer aPeer.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not stop after the peer aborted")
+	}
+	_ = bPeer.SetReadDeadline(time.Now().Add(time.Second))
+	_, err := bPeer.Read(make([]byte, 1))
+	if err == nil {
+		t.Fatal("TCP peer read succeeded after an aborted session")
+	}
+	if errors.Is(err, io.EOF) {
+		t.Fatalf("aborted session reached the TCP peer as a clean EOF: %v", err)
+	}
+	if !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("TCP peer read error = %v, want connection reset", err)
+	}
+}
+
+func TestRelayResetsTCPPeerWhenWebSocketDrops(t *testing.T) {
+	accepted := make(chan *websocket.Conn, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		accepted <- conn
+		<-release
+		conn.CloseNow()
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	raw := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	bRelay, bPeer := tcpPair(t)
+	done := make(chan struct{})
+	go func() {
+		Relay(raw, bRelay)
+		close(done)
+	}()
+	serverConn := <-accepted
+	serverConn.CloseNow()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		bPeer.Close()
+		ws.CloseNow()
+		t.Fatal("relay treated a dropped WebSocket as a clean half-close")
+	}
+	_ = bPeer.SetReadDeadline(time.Now().Add(time.Second))
+	_, err = bPeer.Read(make([]byte, 1))
+	if err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("TCP peer saw a clean result after WebSocket drop: %v", err)
+	}
+	if !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("TCP peer read error = %v, want connection reset", err)
+	}
+}
+
+func TestRelayPreservesCleanHalfClose(t *testing.T) {
+	aRelay, aPeer := tcpPair(t)
+	bRelay, bPeer := tcpPair(t)
+	done := make(chan struct{})
+	go func() {
+		Relay(aRelay, bRelay)
+		close(done)
+	}()
+	_ = aPeer.SetDeadline(time.Now().Add(2 * time.Second))
+	_ = bPeer.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := aPeer.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	if err := aPeer.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	gotRequest, err := io.ReadAll(bPeer)
+	if err != nil || string(gotRequest) != "request" {
+		t.Fatalf("request after clean write close: %q err=%v", gotRequest, err)
+	}
+	if _, err := bPeer.Write([]byte("response")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bPeer.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	gotResponse, err := io.ReadAll(aPeer)
+	if err != nil || string(gotResponse) != "response" {
+		t.Fatalf("response after clean write close: %q err=%v", gotResponse, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("relay did not finish after both clean write closes")
 	}
 }
