@@ -129,7 +129,7 @@ wait_file "$WORK/environment/config.json" || { cat "$WORK/environment1.log" >&2;
 wait_listen() {
   local f="$1" port="$2" i=0
   while [ "$i" -lt 100 ]; do
-    if grep -Fq "listen: http://127.0.0.1:$port" "$f" 2>/dev/null; then return 0; fi
+    if grep -Fq "listen: 127.0.0.1:$port" "$f" 2>/dev/null; then return 0; fi
     i=$((i + 1))
     sleep 0.1
   done
@@ -253,9 +253,9 @@ LOCAL_PORT="$(free_port)"
 "$BIN" forward dev "$LOCAL_PORT:$REMOTE_PORT" --state "$WORK/client" >"$WORK/forward1.out" 2>"$WORK/forward1.log" &
 FWD_PID=$!
 PIDS+=("$FWD_PID")
-wait_listen "$WORK/forward1.out" "$LOCAL_PORT" || { cat "$WORK/forward1.log" >&2; fail "forward did not print its listen URL"; }
-grep -Fxq "listen: http://127.0.0.1:$LOCAL_PORT" "$WORK/forward1.out" || fail "forward listen URL is not on 127.0.0.1:$LOCAL_PORT"
-pass "forward printed http://127.0.0.1:$LOCAL_PORT and is listening there"
+wait_listen "$WORK/forward1.out" "$LOCAL_PORT" || { cat "$WORK/forward1.log" >&2; fail "forward did not print its listen address"; }
+grep -Fxq "listen: 127.0.0.1:$LOCAL_PORT" "$WORK/forward1.out" || fail "forward listen address is not 127.0.0.1:$LOCAL_PORT"
+pass "forward printed listen: 127.0.0.1:$LOCAL_PORT without a URL scheme and is listening there"
 
 if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/got-index.txt" 2>"$WORK/curl1.err"; then
   cat "$WORK/curl1.err" "$WORK/forward1.log" "$WORK/environment1.log" "$WORK/hub1.log" >&2
