@@ -45,6 +45,8 @@ sudo ./scripts/install.sh environment '<environment-invite>' --allow-ports 22,30
 
 Without that flag, allowed devices can reach every loopback port. With it, a request for another port is refused before the agent dials the target.
 
+Targets are always on the loopback of the environment machine. The agent tries `127.0.0.1` first, then `::1` if the first dial fails. It never dials another host. A service bound only to IPv6 loopback works through the same forward command.
+
 ## 3. Allow your device
 
 A new environment refuses every device. After you log in on your computer, run there:
