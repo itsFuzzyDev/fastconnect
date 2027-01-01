@@ -70,3 +70,14 @@ A real `scripts/install.sh` run requires root on Linux with systemd and changes 
 - Keep docs and comments in plain English. Short sentences, active voice, no em dashes or curly quotes. Do not use promotional words.
 - Keep CLI help, `README.md`, the `setup.md` pages, and `PROTOCOL.md` aligned when flags or behavior change. The [agent prompt](setup/agent.md) must only tell an agent to run commands that exist. Keep GitHub Markdown plain: no raw `<style>` or scripts, and test relative links when pages move.
 - Leave commits, pushes, tags, releases, and repository visibility changes to the maintainer unless the task asks for them.
+
+## Commits
+
+Each subject has the form `type(scope): summary`. Use lowercase for the type and the scope. For example: `fix(tunnel): keep paused data sockets through a missed pong timeout`.
+
+- Types: `feat` for new behavior, `fix` for broken behavior, `docs` for documentation only, `test` for tests only, `refactor` for code that behaves the same, `ci` for workflows, and `chore` for everything else. Do not invent other types.
+- Scopes map to paths: `hub`, `tunnel`, `identity`, `invite`, and `fsutil` for `internal/<name>/`; `cli` for `cmd/fastconnect/`, including the hub, environment, and invite commands there; `scripts` for `scripts/`; `workflows` for `.github/workflows/`; and `docs` for Markdown files (`README.md`, `PROTOCOL.md`, `AGENTS.md`, `setup.md`, and `setup/`). Use the scope that covers most of the changed lines. Add a new scope only when none of these fit.
+- Write the summary in the imperative mood, in plain English. Do not end it with a period. Keep code names, function names, and file paths out of it.
+- Keep each commit to one behavior. A change that touches one scope gets at most 2 commits. A change that spans several scopes gets at most 4. If one behavior per commit would exceed that limit, combine closely related edits rather than make extra commits.
+- Add a body only when the subject cannot say why. Use two or three sentences: what the old code did, then what it does now. Keep code, function names, and file lists out of it.
+- End every commit message with a final line that starts `Tested:` and lists the checks that passed for this commit. This line is required even when the rest of the body is empty. If a check you would normally run for this change did not run, put a `Not run:` line directly before `Tested:`, name each skipped check, and give the reason. Never say a check passed if you did not run it. If no check ran, write `Tested: none`. Shell check commands belong only on the `Tested:` and `Not run:` lines, not in the summary or body.
