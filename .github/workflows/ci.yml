@@ -2,10 +2,19 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -22,7 +31,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: false
+          cache: true
       - name: Check formatting
         run: |
           unformatted="$(gofmt -l .)"
@@ -41,6 +50,7 @@ jobs:
 
   soak:
     name: Soak (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: test
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -55,7 +65,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: false
+          cache: true
       - name: Repeat race tests
         run: go test -race -count=20 -timeout 15m ./...
       - name: Repeat end-to-end checks
