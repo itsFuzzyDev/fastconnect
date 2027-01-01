@@ -192,19 +192,28 @@ Options:
   --state DIR   Client state directory. Overrides FASTCONNECT_HOME and the default.
 `
 
-const forwardHelp = `fastconnect forward - forward a local TCP port to an environment
+const forwardHelp = `fastconnect forward - forward local TCP ports to an environment
 
 Usage:
-  fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
+  fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [LOCAL_PORT:REMOTE_PORT ...] [--state DIR]
 
 Arguments:
   ENVIRONMENT            Environment name on the hub. See fastconnect environments.
+                         All pairs target this environment.
   LOCAL_PORT:REMOTE_PORT Local port on 127.0.0.1 and port on the environment loopback.
-                         Use local port 0 to pick a free port. Remote port range is 1-65535.
+                         Repeat to forward more ports on the same environment. Use local
+                         port 0 to pick a free port. Remote port range is 1-65535.
+                         Explicit local ports must be unique.
 
-When a connection arrives, the client opens a new session through the hub and checks the
-environment certificate pin. The local listener binds only 127.0.0.1. The service must listen on
-127.0.0.1 or ::1 on the environment. When ready, forward prints listen: 127.0.0.1:PORT.
+Examples:
+  fastconnect forward my-environment 2222:22
+  fastconnect forward my-environment 2222:22 8080:3000
+
+Every local listener binds 127.0.0.1 before forward prints anything. When all binds succeed,
+forward prints one listen: 127.0.0.1:PORT line per listener, in argument order. When a
+connection arrives, forward opens a new session through the hub and checks the environment
+certificate pin. The service must listen on 127.0.0.1 or ::1 on the environment. Ctrl-C
+closes all listeners.
 
 Options:
   --state DIR   Client state directory. Overrides FASTCONNECT_HOME and the default.

@@ -10,7 +10,7 @@ You can set up the roles in this order. Each role has its own short page.
 | --- | --- | --- | --- |
 | 1 | Hub | Relays connections and gives out invites. It needs a public HTTPS address. | [Install the hub](setup/hub.md) |
 | 2 | Environment | Dials out to the hub and reaches services on its own loopback. It refuses every device until you allow its fingerprint. | [Install an environment](setup/environment.md) |
-| 3 | Your computer | Logs in to the hub and forwards a local port to an environment. | [Connect your computer](setup/computer.md) |
+| 3 | Your computer | Logs in to the hub and forwards local ports to an environment. | [Connect your computer](setup/computer.md) |
 
 > [!TIP]
 > Want an agent to do the work? Copy the [agent prompt](setup/agent.md). It tells the agent to read these pages, check each step, and prove the environment is online.

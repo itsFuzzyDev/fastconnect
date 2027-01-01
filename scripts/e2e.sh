@@ -393,6 +393,105 @@ done
 [ "$SESSION_CLOSES" -ge 3 ] || fail "hub did not finish three separate relay sessions"
 pass "two concurrent 8 MiB transfers completed with identical content in separate sessions"
 
+# One multi-forward process serves two loopback services and a local port 0.
+mkdir -p "$WORK/www2"
+SECOND_MARKER="fastconnect-e2e-second-$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+printf 'second service body: %s\n' "$SECOND_MARKER" > "$WORK/www2/index.txt"
+SECOND_REMOTE_PORT="$(free_port)"
+python3 -m http.server "$SECOND_REMOTE_PORT" --bind 127.0.0.1 --directory "$WORK/www2" >"$WORK/http2.log" 2>&1 &
+HTTP2_PID=$!
+PIDS+=("$HTTP2_PID")
+SECOND_OK=0
+for _ in $(seq 1 50); do
+  if curl -fsS --max-time 1 "http://127.0.0.1:$SECOND_REMOTE_PORT/index.txt" -o "$WORK/target2-check.txt" 2>/dev/null && cmp -s "$WORK/www2/index.txt" "$WORK/target2-check.txt"; then
+    SECOND_OK=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$SECOND_OK" = 1 ] || { cat "$WORK/http2.log" >&2; fail "second target HTTP server did not start"; }
+
+port_is_free() {
+  python3 - "$1" <<'PY'
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    raise SystemExit(1)
+finally:
+    s.close()
+PY
+}
+
+MULTI_L1="$(free_port)"
+MULTI_L2="$(free_port)"
+"$BIN" forward dev "$MULTI_L1:$REMOTE_PORT" "$MULTI_L2:$SECOND_REMOTE_PORT" "0:$REMOTE_PORT" --state "$WORK/client" >"$WORK/forward-multi.out" 2>"$WORK/forward-multi.log" &
+MULTI_PID=$!
+PIDS+=("$MULTI_PID")
+MULTI_LINES_OK=0
+for _ in $(seq 1 100); do
+  if [ "$(wc -l < "$WORK/forward-multi.out" | tr -d ' ')" = "3" ]; then MULTI_LINES_OK=1; break; fi
+  sleep 0.1
+done
+[ "$MULTI_LINES_OK" = 1 ] || { cat "$WORK/forward-multi.log" >&2; cat "$WORK/forward-multi.out" >&2; fail "multi forward did not print three listen lines"; }
+[ "$(sed -n '1p' "$WORK/forward-multi.out")" = "listen: 127.0.0.1:$MULTI_L1" ] || fail "multi forward line 1 is not the first pair: $(sed -n '1p' "$WORK/forward-multi.out")"
+[ "$(sed -n '2p' "$WORK/forward-multi.out")" = "listen: 127.0.0.1:$MULTI_L2" ] || fail "multi forward line 2 is not the second pair: $(sed -n '2p' "$WORK/forward-multi.out")"
+MULTI_AUTO_PORT="$(sed -n '3s/^listen: 127\.0\.0\.1://p' "$WORK/forward-multi.out")"
+[[ "$MULTI_AUTO_PORT" =~ ^[0-9]+$ ]] || fail "multi forward line 3 is not a listen address: $(sed -n '3p' "$WORK/forward-multi.out")"
+[ "$MULTI_AUTO_PORT" -ne 0 ] && [ "$MULTI_AUTO_PORT" != "$MULTI_L1" ] && [ "$MULTI_AUTO_PORT" != "$MULTI_L2" ] || fail "local port 0 got an invalid assigned port: $MULTI_AUTO_PORT"
+pass "one multi forward printed three listen lines in argument order including a local port 0"
+
+check_multi_body() {
+  local port="$1" want="$2"
+  if ! curl -fsS --max-time 20 "http://127.0.0.1:$port/index.txt" -o "$WORK/multi-got-$port.txt" 2>"$WORK/multi-curl-$port.err"; then
+    cat "$WORK/multi-curl-$port.err" "$WORK/forward-multi.log" >&2
+    fail "curl through multi forward local port $port failed"
+  fi
+  cmp -s "$want" "$WORK/multi-got-$port.txt" || fail "body on local port $port did not match its target service"
+}
+check_multi_body "$MULTI_L1" "$WORK/www/index.txt"
+check_multi_body "$MULTI_L2" "$WORK/www2/index.txt"
+check_multi_body "$MULTI_AUTO_PORT" "$WORK/www/index.txt"
+grep -Fq "$MARKER" "$WORK/multi-got-$MULTI_L1.txt" || fail "first multi local port body lacks the first marker"
+grep -Fq "$SECOND_MARKER" "$WORK/multi-got-$MULTI_L2.txt" || fail "second multi local port body lacks the second marker"
+pass "one multi forward returned each distinct target body on its local port, including a second listener for one remote port"
+
+# Duplicate local ports are refused before any listener opens.
+MULTI_DUP="$(free_port)"
+if "$BIN" forward dev "$MULTI_DUP:$REMOTE_PORT" "$MULTI_DUP:$SECOND_REMOTE_PORT" --state "$WORK/client" >"$WORK/multi-dup.out" 2>"$WORK/multi-dup.err"; then
+  fail "multi forward accepted duplicate explicit local port $MULTI_DUP"
+fi
+[ ! -s "$WORK/multi-dup.out" ] || fail "duplicate local port refusal printed listen lines: $(cat "$WORK/multi-dup.out")"
+grep -Fq "duplicate local port $MULTI_DUP" "$WORK/multi-dup.err" || { cat "$WORK/multi-dup.err" >&2; fail "duplicate local port error did not name the port"; }
+port_is_free "$MULTI_DUP" || fail "duplicate local port refusal left a listener open"
+pass "multi forward refused duplicate explicit local ports without opening a listener"
+
+# A busy later local port closes the earlier listeners and prints nothing.
+MULTI_BUSY_FIRST="$(free_port)"
+if "$BIN" forward dev "$MULTI_BUSY_FIRST:$REMOTE_PORT" "$LOCAL_PORT:$SECOND_REMOTE_PORT" --state "$WORK/client" >"$WORK/multi-busy.out" 2>"$WORK/multi-busy.err"; then
+  fail "multi forward succeeded with a busy later local port"
+fi
+[ ! -s "$WORK/multi-busy.out" ] || fail "busy local port failure printed partial listen lines: $(cat "$WORK/multi-busy.out")"
+grep -Fq "127.0.0.1:$LOCAL_PORT" "$WORK/multi-busy.err" || { cat "$WORK/multi-busy.err" >&2; fail "busy local port error did not name the busy port $LOCAL_PORT"; }
+port_is_free "$MULTI_BUSY_FIRST" || fail "busy local port failure left the earlier listener open"
+pass "a busy later local port closed earlier listeners, printed nothing and named the busy port"
+
+kill "$MULTI_PID" 2>/dev/null || fail "could not signal multi forward"
+if ! wait "$MULTI_PID"; then
+  cat "$WORK/forward-multi.log" >&2
+  fail "multi forward did not exit cleanly on SIGTERM"
+fi
+port_is_free "$MULTI_L1" || fail "first multi local port is still bound after SIGTERM"
+port_is_free "$MULTI_L2" || fail "second multi local port is still bound after SIGTERM"
+port_is_free "$MULTI_AUTO_PORT" || fail "local port 0 listener is still bound after SIGTERM"
+if ! curl -fsS --max-time 20 "http://127.0.0.1:$LOCAL_PORT/index.txt" -o "$WORK/after-multi.txt" 2>/dev/null; then
+  fail "single forward broke after multi forward stopped"
+fi
+cmp -s "$WORK/www/index.txt" "$WORK/after-multi.txt" || fail "single forward body differs after multi forward stopped"
+pass "stopping multi forward on SIGTERM exited cleanly and closed all local ports while single forward kept working"
+
 # A fresh, unlogged client has no config.
 if "$BIN" environments --state "$WORK/fresh" >"$WORK/fresh.out" 2>"$WORK/fresh.err"; then fail "environments succeeded without login"; fi
 grep -q "not logged in" "$WORK/fresh.err" || fail "fresh environments error is not clear: $(cat "$WORK/fresh.err")"
@@ -572,7 +671,8 @@ pass "remove-environment reported removal and freed the environment name for a n
 
 # The hub never receives plaintext payloads or secrets.
 if grep -R -Fq "$MARKER" "$WORK/hub" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "payload marker appeared in hub state or logs"; fi
-pass "the unique payload marker is absent from hub state and all hub logs"
+if grep -R -Fq "$SECOND_MARKER" "$WORK/hub" "$WORK"/hub*.log "$WORK"/hub*.out; then fail "second payload marker appeared in hub state or logs"; fi
+pass "both unique payload markers are absent from hub state and all hub logs"
 
 ENVIRONMENT_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/environment/config.json")"
 CLIENT_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$WORK/client/config.json")"

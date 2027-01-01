@@ -28,11 +28,12 @@ Usage:
   fastconnect login '<invite>' [--state DIR]
   fastconnect fingerprint [--state DIR]
   fastconnect environments [--state DIR]
-  fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
+  fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [LOCAL_PORT:REMOTE_PORT ...] [--state DIR]
   fastconnect forget-pin ENVIRONMENT [--state DIR]
 
-Forward prints listen: 127.0.0.1:PORT when ready. It is an address for any
-TCP service, not a URL. Run fastconnect help COMMAND for options and details.
+Forward targets one environment and prints one listen: 127.0.0.1:PORT line per
+listener when all listeners are ready, in argument order. Each line is an address
+for any TCP service, not a URL. Run fastconnect help COMMAND for options and details.
 
 Environment access:
   An environment refuses every device until you allow it. A refused device prints
