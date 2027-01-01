@@ -13,6 +13,10 @@ HUB_ENV_DIR=/etc/fastconnect
 HUB_ENV_FILE=/etc/fastconnect/hub.env
 HUB_UNIT=/etc/systemd/system/fastconnect-hub.service
 HUB_HEALTH=http://127.0.0.1:8787/healthz
+HUB_BACKUP_DIR=/var/backups/fastconnect
+
+PRE_UPDATE_BACKUP=""
+HUB_UPDATE_IN_PROGRESS=0
 
 ENV_UNIT=/etc/systemd/system/fastconnect-environment.service
 GO_VERSION=1.26.2
@@ -36,12 +40,38 @@ Options:
 
 The environment mode uses FASTCONNECT_USER or SUDO_USER as the target user.
 Set FASTCONNECT_TARGET_HOME to override that user's home directory.
-Set FASTCONNECT_BIN to install a specific fastconnect binary.
+Set FASTCONNECT_BIN to install a specific executable fastconnect binary, such as a
+verified release build. Without FASTCONNECT_BIN, the installer builds the current
+checkout and ignores dist/ so stale build outputs are never installed.
+
+When hub state already exists, a hub install or update saves hub.json and hub.env to
+/var/backups/fastconnect (mode 0600 in a 0700 directory) before replacing the binary.
+If that backup fails, the installer stops before replacing the binary. Backups are
+never deleted or overwritten, and old binary copies are not kept. If an update then
+fails, the installer prints rollback steps that copy a known-good binary directly to
+/usr/local/bin/fastconnect and then either restore the pre-update state with
+scripts/restore-hub.sh or restart and health-check the kept state. A first install
+with no prior state prints its failure error without rollback steps.
 EOF
+}
+
+print_hub_rollback_help() {
+  echo "How to roll back the hub (without rerunning the installer):" >&2
+  echo "  1. Copy a known-good binary directly to $BIN:" >&2
+  echo "     sudo install -m 0755 -o root -g root /path/to/known-good/fastconnect $BIN" >&2
+  echo "  2. Restore the pre-update state (this also restarts the service and checks health):" >&2
+  echo "     sudo bash $REPO/scripts/restore-hub.sh --yes $PRE_UPDATE_BACKUP" >&2
+  echo "  Or, to keep current hub state after step 1, restart and check health instead of step 2:" >&2
+  echo "     sudo systemctl restart fastconnect-hub.service" >&2
+  echo "     curl -fsS $HUB_HEALTH" >&2
+  echo "  State versions are not migrated automatically. Use a binary that accepts the restored state version." >&2
 }
 
 die() {
   printf 'install.sh: %s\n' "$*" >&2
+  if [ "$HUB_UPDATE_IN_PROGRESS" -eq 1 ]; then
+    print_hub_rollback_help >&2
+  fi
   exit 1
 }
 
@@ -147,7 +177,8 @@ trap cleanup EXIT
 SRC=""
 BINARY_NOTE=""
 
-# Pick the binary to install: FASTCONNECT_BIN, then dist, then a source build.
+# Pick the binary to install: explicit FASTCONNECT_BIN, or a fresh build from this checkout.
+# dist/ is gitignored and can be stale after git pull, so it is never picked up automatically.
 resolve_binary() {
   if [ -n "${FASTCONNECT_BIN:-}" ]; then
     if [ ! -f "$FASTCONNECT_BIN" ] || [ ! -x "$FASTCONNECT_BIN" ]; then
@@ -157,18 +188,13 @@ resolve_binary() {
     BINARY_NOTE="from FASTCONNECT_BIN"
     return 0
   fi
-  if [ -n "$ARCH" ] && [ -f "$REPO/dist/fastconnect-$OS-$ARCH" ] && [ -x "$REPO/dist/fastconnect-$OS-$ARCH" ]; then
-    SRC="$REPO/dist/fastconnect-$OS-$ARCH"
-    BINARY_NOTE="prebuilt binary for $OS-$ARCH"
-    return 0
-  fi
   if [ "$DRY_RUN" -eq 1 ]; then
     if command -v go >/dev/null 2>&1; then
-      BINARY_NOTE="no prebuilt dist/fastconnect-$OS-$ARCH. Would build from $REPO into a temp dir with: CGO_ENABLED=0 go build -trimpath -o <tmp>/fastconnect ./cmd/fastconnect"
+      BINARY_NOTE="Would build current source from $REPO into a temp dir with: CGO_ENABLED=0 go build -trimpath -o <tmp>/fastconnect ./cmd/fastconnect (dist/ is ignored)"
     elif [ "$OS" = linux ] && { [ "$ARCH" = amd64 ] || [ "$ARCH" = arm64 ]; }; then
-      BINARY_NOTE="no prebuilt dist/fastconnect-$OS-$ARCH and no Go. Would download Go $GO_VERSION into a temp dir from https://go.dev/dl/go$GO_VERSION.linux-$ARCH.tar.gz, then build from $REPO with CGO_ENABLED=0 go build -trimpath -o <tmp>/fastconnect ./cmd/fastconnect"
+      BINARY_NOTE="no Go found; dist/ is ignored. Would download Go $GO_VERSION into a temp dir from https://go.dev/dl/go$GO_VERSION.linux-$ARCH.tar.gz, then build current source from $REPO with CGO_ENABLED=0 go build -trimpath -o <tmp>/fastconnect ./cmd/fastconnect"
     else
-      BINARY_NOTE="no prebuilt dist/fastconnect-$OS-$ARCH. Would need Go to build from $REPO"
+      BINARY_NOTE="no Go found; dist/ is ignored. Would need Go to build current source from $REPO (or set FASTCONNECT_BIN)"
     fi
     return 0
   fi
@@ -178,7 +204,7 @@ resolve_binary() {
 # Build from the checkout in a temp dir. Download Go into that dir only when needed.
 build_binary() {
   local go_bin url archive hint
-  hint="Install Go or copy a fastconnect binary into $REPO/dist/fastconnect-$OS-$ARCH, or set FASTCONNECT_BIN."
+  hint="Install Go, or set FASTCONNECT_BIN to an executable fastconnect binary (dist/ is not used automatically)."
   if command -v go >/dev/null 2>&1; then
     go_bin="$(command -v go)"
   else
@@ -311,9 +337,8 @@ show_journal() {
 }
 
 service_failed() {
-  echo "$3" >&2
   show_journal "$2"
-  exit 1
+  die "$3"
 }
 
 dry_run_hub() {
@@ -338,11 +363,26 @@ dry_run_hub() {
   echo "systemctl restart fastconnect-hub.service"
   echo "systemctl is-active --quiet fastconnect-hub.service, retried briefly until active"
   echo "if curl is installed: curl -fsS $HUB_HEALTH, retried briefly"
-  echo "on failure: journalctl -u fastconnect-hub -n 20 --no-pager"
+  echo "pre-update backup: if $HUB_STATE/hub.json exists, save hub.json and $HUB_ENV_FILE via scripts/backup-hub.sh to $HUB_BACKUP_DIR (dir mode 0700, archive mode 0600) before replacing $BIN; on backup failure stop before replacing $BIN"
+  echo "on failure: journalctl -u fastconnect-hub -n 20 --no-pager; when a pre-update backup succeeded for existing state, print rollback steps to install a known-good binary directly ($BIN) plus scripts/restore-hub.sh or restart and health-check"
+}
+
+backup_before_hub_update() {
+  [ -f "$HUB_STATE/hub.json" ] || return 0
+  [ -f "$REPO/scripts/backup-hub.sh" ] || die "scripts/backup-hub.sh was not found in $REPO. Nothing was replaced."
+  mkdir -p "$HUB_BACKUP_DIR" || die "could not create backup directory $HUB_BACKUP_DIR. Nothing was replaced."
+  chmod 0700 "$HUB_BACKUP_DIR" && chown root:root "$HUB_BACKUP_DIR" || die "could not set root-private permissions on $HUB_BACKUP_DIR. Nothing was replaced."
+  local dest
+  dest="$HUB_BACKUP_DIR/hub-pre-update-$(date -u +%Y%m%dT%H%M%SZ)-$$.tar"
+  env -u FASTCONNECT_ROOT bash "$REPO/scripts/backup-hub.sh" "$dest" || die "pre-update hub backup failed. The binary and live state were not replaced."
+  PRE_UPDATE_BACKUP=$dest
+  HUB_UPDATE_IN_PROGRESS=1
+  echo "Saved pre-update hub backup to $PRE_UPDATE_BACKUP (mode 0600)."
 }
 
 run_hub() {
   local fresh_token="" token
+  backup_before_hub_update
   install_binary
 
   if ! id -u "$HUB_USER" >/dev/null 2>&1; then
