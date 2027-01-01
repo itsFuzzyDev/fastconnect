@@ -31,8 +31,9 @@ const (
 // KeepAlive sends WebSocket pings until ctx ends or a pong does not arrive in
 // time. The caller must keep a reader active on conn, because pongs are read
 // there. On failure KeepAlive closes conn so blocked readers and writers wake up.
-// Ending ctx is a normal stop, even while a ping waits for its pong, so the
-// connection stays open for the caller to close.
+// Ending ctx is a normal stop, even while a ping waits for its pong, and returns
+// nil. The WebSocket library may still close conn when cancellation interrupts a
+// write, so callers own final close and must not reuse conn after KeepAlive stops.
 func KeepAlive(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
