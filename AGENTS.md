@@ -25,6 +25,8 @@ The project is deliberately small. Use the standard library and the existing Web
 - `scripts/build.sh`: cross-compiles into gitignored `dist/`.
 - `scripts/e2e.sh`: builds the real binary and exercises the full flow on loopback.
 - `scripts/install.sh`: installs the Linux systemd services. `--dry-run` prints the plan and unit files.
+- `scripts/backup-hub.sh` and `scripts/restore-hub.sh`: back up and restore `hub.json` and `hub.env` on Linux as root. Tests use `FASTCONNECT_ROOT` and restore's `--no-restart` to run in temp dirs. `FASTCONNECT_ROOT` values that resolve to `/` must stay refused after canonicalization.
+- `scripts/test-hub-recovery.sh`: runs those scripts and installer dry-runs against temp dirs without root.
 - `README.md`: overview and usage for people.
 - `setup.md`: short setup start page with links to each role.
 - `setup/hub.md`, `setup/environment.md`, `setup/computer.md`: deployment pages for people. Optional platforms and home-hub paths stay inside `<details>` blocks.
@@ -48,12 +50,15 @@ For a race check, run `go test -race -count=1 ./...`. Set `FASTCONNECT_E2E_DIR` 
 Installer checks that do not change the machine:
 
 ```sh
-bash -n scripts/install.sh
+bash -n scripts/install.sh scripts/backup-hub.sh scripts/restore-hub.sh scripts/test-hub-recovery.sh
+./scripts/test-hub-recovery.sh
 ./scripts/install.sh --dry-run hub
 FASTCONNECT_USER=ubuntu FASTCONNECT_TARGET_HOME=/home/ubuntu ./scripts/install.sh --dry-run environment 'https://hub.example.com/join#example'
 ```
 
-A real `scripts/install.sh` run requires root on Linux with systemd and changes `/usr/local/bin`, `/etc/fastconnect`, `/var/lib/fastconnect`, and systemd units. Do not run it on a shared machine or on macOS. The dry-run was checked on macOS. A real systemd install has not yet been tested.
+`scripts/test-hub-recovery.sh` needs `python3` and standard shell tools, runs without root, and leaves real `/etc`, `/var`, and systemd untouched.
+
+A real `scripts/install.sh` run requires root on Linux with systemd and changes `/usr/local/bin`, `/etc/fastconnect`, `/var/lib/fastconnect`, and systemd units. On hub updates with an existing `hub.json` it also writes a pre-update archive to `/var/backups/fastconnect` before replacing the binary. Do not run it on a shared machine or on macOS. The dry-run was checked on macOS. A real systemd install, live update, systemd backup/restore run, or VPS recovery has not yet been tested.
 
 ## Platform facts
 
@@ -66,6 +71,7 @@ A real `scripts/install.sh` run requires root on Linux with systemd and changes 
 
 - The hub must stay blind to payloads and plaintext secrets. Never log tokens, invite URLs, private keys, or payload contents. Tests check hub state and logs for leaked markers and secrets.
 - Environment and client secrets are files with mode `0600`. Use `internal/fsutil` for atomic writes. The hub stores hashes of tokens and invite codes. Invite codes live in the URL fragment so they stay out of HTTP request paths.
+- `hub.env` holds the plaintext admin token. Backups contain `hub.json` and `hub.env`, use mode `0600`, never overwrite an existing archive, and never delete old backups automatically. State version changes need explicit migrations; do not add silent migrations.
 - New auth, protocol, or storage behavior needs a test that fails without the fix. `scripts/e2e.sh` should cover user-visible flows through the real binary. Run the full suite before saying it works.
 - Keep docs and comments in plain English. Short sentences, active voice, no em dashes or curly quotes. Do not use promotional words.
 - Keep CLI help, `README.md`, the `setup.md` pages, and `PROTOCOL.md` aligned when flags or behavior change. The [agent prompt](setup/agent.md) must only tell an agent to run commands that exist. Keep GitHub Markdown plain: no raw `<style>` or scripts, and test relative links when pages move.

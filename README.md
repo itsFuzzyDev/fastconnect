@@ -3,7 +3,7 @@
 **[Set up fastconnect](setup.md)** | [How it works](#the-three-roles) | [Use it](#use-it) | [Work on it](#work-on-fastconnect)
 
 > [!NOTE]
-> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. See [Current limits](#current-limits) before you rely on it.
+> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, and the hub backup and restore scripts have passed temp-directory tests. A real systemd install, a live hub update or restore under systemd, and a two-machine deployment have not run yet. No release binaries are published yet. See [Current limits](#current-limits) before you rely on it.
 
 fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards a local port to a port on that environment.
 
@@ -43,7 +43,7 @@ cd fastconnect
 sudo ./scripts/install.sh hub
 ```
 
-That installs the hub as a systemd service on loopback and prints an admin token once. Then point `hub.example.com` at the machine and put Caddy in front for HTTPS. The guide has the Caddyfile.
+That installs the hub as a systemd service on loopback and prints an admin token once. It builds from the current checkout and ignores `dist/`. Then point `hub.example.com` at the machine and put Caddy in front for HTTPS. The guide has the Caddyfile, plus [update, backup, rollback, and new-VPS recovery steps](setup/hub.md#update-the-hub).
 
 The build script makes binaries for Apple Silicon macOS and Linux on amd64 and arm64. The automated service install works on Linux with systemd. Apple Silicon macOS can run the binary directly from a terminal. Windows has no build yet, and Intel Macs have no prebuilt binary. Only the Linux service setup is automated today. For an old home computer or a router behind CGNAT, see the [hub options](setup/hub.md#more-ways-to-run-the-hub).
 

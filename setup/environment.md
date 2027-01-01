@@ -77,7 +77,7 @@ To follow the logs live, run `sudo journalctl -u fastconnect-environment -f`. Pr
 
 ## Restarts and updates
 
-Later starts reuse the saved enrollment. Run `sudo ./scripts/install.sh environment` with no invite. To update, pull the new code in the checkout and run that command again. Pass `--allow-ports` again on later installs to keep a port limit. Without the flag, the rewritten unit allows every loopback port.
+Later starts reuse the saved enrollment. Run `sudo ./scripts/install.sh environment` with no invite. To update, pull the new code in the checkout and run that command again. The installer builds from the current checkout and ignores `dist/`; pass `FASTCONNECT_BIN` to use a specific binary. Pass `--allow-ports` again on later installs to keep a port limit. Without the flag, the rewritten unit allows every loopback port.
 
 > [!NOTE]
 > fastconnect does not install CuaCode or its provider keys. Install those on this machine yourself. For a terminal on a headless machine, install an SSH server there, then forward port 22 from the [computer page](computer.md).
