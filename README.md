@@ -5,7 +5,7 @@
 > [!NOTE]
 > fastconnect is an early release. The Linux systemd installer has passed dry-run checks, but a real systemd install and a two-machine deployment have not run yet. No release binaries are published yet. See [Current limits](#current-limits) before you rely on it.
 
-fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards a local port to a port on that environment.
+fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards local ports to ports on that environment.
 
 Use it to reach a dev server on a home computer, open an admin page that listens only on localhost, or SSH into a headless Linux box. The machines you reach do not need open inbound ports. The environment dials out to the hub.
 
@@ -13,7 +13,7 @@ Use it to reach a dev server on a home computer, open an admin page that listens
 
 - **Hub** relays connections between your clients and your environments. It needs a public HTTPS address so environments and clients can reach it.
 - **Environment** is a named endpoint on a machine you want to reach. Its agent connects to the hub and reaches services on that machine's loopback.
-- **Client** is your computer. It logs in to the hub and forwards a local port over a connection to one environment.
+- **Client** is your computer. It logs in to the hub and forwards local ports to one environment.
 
 The hub relays each session's ciphertext and never gets its keys. Your computer and the environment set up their own TLS 1.3 session inside that connection. Your computer remembers the first certificate it sees for each environment and refuses a different one later.
 
@@ -89,14 +89,18 @@ Forward a local port on your computer to a service port on the environment loopb
 fastconnect forward my-environment 8080:3000
 ```
 
-When it is ready, `forward` prints `listen: 127.0.0.1:8080`. That line gives an address for any TCP service, not a URL. Open `http://127.0.0.1:8080` to reach a web service on port 3000 of `my-environment`. For SSH, forward port 22 and connect with an SSH client:
+When it is ready, `forward` prints `listen: 127.0.0.1:8080`. That line gives an address for any TCP service, not a URL. Open `http://127.0.0.1:8080` to reach a web service on port 3000 of `my-environment`.
+
+To reach several services on the same environment, give several `LOCAL_PORT:REMOTE_PORT` pairs to one `forward` command. This example forwards SSH on port 22 and a web service on port 3000 in one process:
 
 ```sh
-fastconnect forward my-environment 2222:22
+fastconnect forward my-environment 2222:22 8080:3000
 ssh -p 2222 you@127.0.0.1
 ```
 
-Each local TCP connection gets its own session. The first number is the local port. The second number is the port on the environment loopback.
+`forward` binds every local listener on `127.0.0.1` before it prints anything. If any pair is invalid, it opens no listener. If any local port is busy, it closes the listeners it already opened. Either way it exits with an error and prints no `listen:` line. When all binds succeed, it prints one `listen: 127.0.0.1:PORT` line per pair, in argument order. Use local port `0` to pick a free port, for example `0:3000`. Other local ports must not repeat. Stopping `forward` with Ctrl-C closes all its listeners. All pairs in one command must target the same environment.
+
+Each local TCP connection gets its own session. The first number in a pair is the local port. The second number is the port on the environment loopback.
 
 By default, an allowed device can reach any port on the environment loopback. To limit access to selected ports, start the agent with `--allow-ports 22,3000`, or pass the same flag to `scripts/install.sh environment`. A request for another port is refused before the agent dials the target. A refused or aborted session resets the local connection so the local app does not mistake it for a completed transfer.
 

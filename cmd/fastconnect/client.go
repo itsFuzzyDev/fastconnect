@@ -190,19 +190,49 @@ func parsePortSpec(spec string) (local, remote int, err error) {
 	return local, remote, nil
 }
 
+type portPair struct {
+	local  int
+	remote int
+}
+
+// parsePortPairs validates every pair before any listener opens. Local port 0
+// may repeat; explicit local ports must be unique. One remote port may be
+// forwarded to several local ports.
+func parsePortPairs(specs []string) ([]portPair, error) {
+	if len(specs) == 0 {
+		return nil, errors.New("at least one LOCAL_PORT:REMOTE_PORT pair is required")
+	}
+	pairs := make([]portPair, 0, len(specs))
+	seenLocal := map[int]bool{}
+	for _, spec := range specs {
+		local, remote, err := parsePortSpec(spec)
+		if err != nil {
+			return nil, fmt.Errorf("invalid port pair %q: %w", spec, err)
+		}
+		if local != 0 {
+			if seenLocal[local] {
+				return nil, fmt.Errorf("duplicate local port %d: use different local ports or 0", local)
+			}
+			seenLocal[local] = true
+		}
+		pairs = append(pairs, portPair{local: local, remote: remote})
+	}
+	return pairs, nil
+}
+
 func runForward(args []string) error {
 	p, err := parseFlags(args, []string{"state"}, nil)
 	if err != nil {
 		return err
 	}
-	if len(p.pos) != 2 {
-		return errors.New("usage: fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]")
+	if len(p.pos) < 2 {
+		return errors.New("usage: fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [LOCAL_PORT:REMOTE_PORT ...] [--state DIR]")
 	}
 	environmentName := p.pos[0]
 	if !invite.ValidName(environmentName) {
 		return fmt.Errorf("invalid environment name %q", environmentName)
 	}
-	localPort, remotePort, err := parsePortSpec(p.pos[1])
+	pairs, err := parsePortPairs(p.pos[1:])
 	if err != nil {
 		return err
 	}
@@ -228,31 +258,62 @@ func runForward(args []string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)))
-	if err != nil {
-		return fmt.Errorf("listen on 127.0.0.1:%d: %w", localPort, err)
+
+	listeners := make([]net.Listener, 0, len(pairs))
+	closeAll := func() {
+		for _, ln := range listeners {
+			ln.Close()
+		}
 	}
-	defer ln.Close()
-	actual := ln.Addr().(*net.TCPAddr).Port
-	fmt.Printf("listen: 127.0.0.1:%d\n", actual)
+	defer closeAll()
+	for _, pair := range pairs {
+		ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(pair.local)))
+		if err != nil {
+			closeAll()
+			return fmt.Errorf("listen on 127.0.0.1:%d: %w", pair.local, err)
+		}
+		listeners = append(listeners, ln)
+	}
+	for _, ln := range listeners {
+		fmt.Printf("listen: 127.0.0.1:%d\n", ln.Addr().(*net.TCPAddr).Port)
+	}
 
 	logger := log.New(os.Stderr, "fastconnect forward: ", log.LstdFlags)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-	}()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return nil
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+
+	errCh := make(chan error, len(listeners))
+	var wg sync.WaitGroup
+	for i, ln := range listeners {
+		remotePort := pairs[i].remote
+		wg.Add(1)
+		go func(ln net.Listener, remotePort int) {
+			defer wg.Done()
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					errCh <- err
+					return
+				}
+				go forwardConn(ctx, cfg, id, pins, environmentName, remotePort, conn, logger)
 			}
-			return err
-		}
-		go forwardConn(ctx, cfg, id, pins, environmentName, remotePort, conn, logger)
+		}(ln, remotePort)
 	}
+
+	var acceptErr error
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		if ctx.Err() == nil {
+			acceptErr = err
+		}
+	}
+	cancel()
+	closeAll()
+	wg.Wait()
+	return acceptErr
 }
 
 // forwardConn gives one accepted local TCP connection its own hub session to

@@ -59,16 +59,19 @@ The environment refuses this device until it is allowed locally. On a refused se
 
 The `environments` command lists enrolled environments. The environment you set up should say `online`. If it says `offline`, check the environment service first. Being listed as `online` does not allow this device yet. You must allow it on the environment.
 
-## 3. Forward a port
+## 3. Forward ports
 
-Pick the service you want to reach on the environment loopback. The first port is local to your computer. The second port is on the environment.
+Pick the services you want to reach on the environment loopback. In each `LOCAL_PORT:REMOTE_PORT` pair, the first port is local to your computer and the second port is on the environment.
 
 | Goal | Command | Then |
 | --- | --- | --- |
 | Web service on environment port 3000 | `fastconnect forward my-environment 8080:3000` | Open `http://127.0.0.1:8080` |
 | SSH on the environment | `fastconnect forward my-environment 2222:22` | Run `ssh -p 2222 you@127.0.0.1` |
+| Web service and SSH in one process | `fastconnect forward my-environment 2222:22 8080:3000` | Run `ssh -p 2222 you@127.0.0.1` and open `http://127.0.0.1:8080` |
 
-When it is ready, `forward` prints `listen: 127.0.0.1:LOCAL_PORT`. That line is an address without a URL scheme, so the same forward works for HTTP, SSH, or another TCP service. Add `http://` only when a browser or HTTP client needs a URL. For SSH, give `ssh` the host `127.0.0.1` and the local port.
+All pairs in one `forward` command must target the same environment. When every local listener is bound, `forward` prints one `listen: 127.0.0.1:LOCAL_PORT` line per pair, in argument order. That line is an address without a URL scheme, so it works for HTTP, SSH, or another TCP service. Add `http://` only when a browser or HTTP client needs a URL. For SSH, give `ssh` the host `127.0.0.1` and the local port.
+
+Use local port `0` to let the system pick a free port. You can pass `0` in several pairs. Other local ports must not repeat. If a pair is invalid or a local port is busy, `forward` closes any listener it opened and exits without printing `listen:` lines.
 
 Each local TCP connection gets its own session. A dropped session does not resume. A new local connection opens a new session. A refused or aborted session resets the local connection so a local app cannot mistake it for a complete transfer.
 
@@ -89,6 +92,10 @@ The next allowed session pins the new certificate. No failed check forgets a pin
 
 ## Use a service through the tunnel
 
-For a web app, leave `fastconnect forward my-environment 8080:3000` running in one terminal and open `http://127.0.0.1:8080` in a browser.
+For a web app and SSH together on the same environment, run one `forward` process in one terminal:
 
-For CuaCode or another terminal program on a headless environment, install an SSH server there. Leave `fastconnect forward my-environment 2222:22` running in one terminal, then run `ssh -p 2222 you@127.0.0.1` in another. Start `cuacode` inside that SSH session. fastconnect does not install CuaCode or its provider keys.
+```sh
+fastconnect forward my-environment 2222:22 8080:3000
+```
+
+Leave that terminal open. Open `http://127.0.0.1:8080` in a browser, and run `ssh -p 2222 you@127.0.0.1` in another terminal. Install an SSH server on the environment first if you want SSH. Start `cuacode` inside that SSH session for a terminal agent on a headless environment. fastconnect does not install CuaCode or its provider keys.
