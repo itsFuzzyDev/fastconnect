@@ -219,22 +219,63 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 [ "$DENIED_LOG_OK" = 1 ] || { cat "$WORK/forward-denied.log" >&2; fail "client did not show a clear access denied error with its fingerprint"; }
-grep -Fq "refused client fingerprint $DEVICE_FP" "$WORK/environment1.log" || { cat "$WORK/environment1.log" >&2; fail "environment did not log the refused fingerprint"; }
 if grep -Fq "denied-probe-unlisted" "$WORK/http.log"; then fail "environment dialed the target for an unlisted device"; fi
 [ ! -f "$WORK/client/pins.json" ] || fail "a denied session created pins.json"
-pass "environment refused an unlisted device before dialing the target and both sides logged the fingerprint"
 
-# Adding a fingerprint applies to a new session through the already running forward and agent.
-"$BIN" environment allow "$DEVICE_FP" --state "$WORK/environment" >"$WORK/allow.out" || { cat "$WORK/allow.out" >&2; fail "environment allow failed"; }
+# Both sides print the same six-digit pairing code, and it matches an independent hash.
+PAIR_CODE=""
+for _ in $(seq 1 100); do
+  DENIED_LINE="$(grep -F "access denied for this device" "$WORK/forward-denied.log" | head -n 1 || true)"
+  if [[ "$DENIED_LINE" =~ Pairing\ code\ ([0-9]{6}) ]]; then PAIR_CODE="${BASH_REMATCH[1]}"; break; fi
+  sleep 0.1
+done
+[[ "$PAIR_CODE" =~ ^[0-9]{6}$ ]] || { cat "$WORK/forward-denied.log" >&2; fail "client refusal did not print a six-digit pairing code"; }
+grep -Fq "fastconnect environment allow --code $PAIR_CODE" "$WORK/forward-denied.log" || fail "client refusal did not print the exact --code command"
+ENV_CODE_OK=0
+for _ in $(seq 1 100); do
+  if grep -Fq "refused client fingerprint $DEVICE_FP" "$WORK/environment1.log" && grep -Fq "pairing code $PAIR_CODE" "$WORK/environment1.log"; then ENV_CODE_OK=1; break; fi
+  sleep 0.1
+done
+[ "$ENV_CODE_OK" = 1 ] || { cat "$WORK/environment1.log" >&2; fail "environment did not log the refused fingerprint with matching pairing code $PAIR_CODE"; }
+EXPECTED_PAIR_CODE="$(python3 - "$WORK/environment/identity.pem" "$DEVICE_FP" <<'PY'
+import hashlib, pathlib, re, ssl, sys
+pem = pathlib.Path(sys.argv[1]).read_text()
+blocks = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+if len(blocks) != 1:
+    raise SystemExit("expected one certificate in identity.pem")
+env_raw = hashlib.sha256(ssl.PEM_cert_to_DER_cert(blocks[0])).digest()
+dev_raw = bytes.fromhex(sys.argv[2])
+h = hashlib.sha256(b"fastconnect-pairing-code-v1\x00" + env_raw + dev_raw).digest()
+print(f"{int.from_bytes(h[:8], 'big') % 1000000:06d}")
+PY
+)" || fail "could not derive expected pairing code independently"
+[ "$PAIR_CODE" = "$EXPECTED_PAIR_CODE" ] || fail "pairing code $PAIR_CODE differs from independent SHA-256 derivation $EXPECTED_PAIR_CODE"
+[ -f "$WORK/environment/pending-clients.json" ] || fail "refusal did not create pending-clients.json"
+[ "$(perm "$WORK/environment/pending-clients.json")" = "600" ] || fail "pending-clients.json is not mode 0600"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert any(c["fingerprint"]==sys.argv[2] for c in d["pending"])' "$WORK/environment/pending-clients.json" "$DEVICE_FP" || fail "pending-clients.json lacks the refused fingerprint"
+pass "unlisted refusal logged the same pairing code on both sides, derived from both certificates, and saved pending state 0600"
+
+# A wrong or malformed code cannot allow the device.
+WRONG_CODE="$(python3 -c 'import sys; print(f"{(int(sys.argv[1])+1)%1000000:06d}")' "$PAIR_CODE")"
+if "$BIN" environment allow --code "$WRONG_CODE" --state "$WORK/environment" >"$WORK/wrong-code.out" 2>"$WORK/wrong-code.err"; then fail "wrong pairing code $WRONG_CODE was accepted"; fi
+if "$BIN" environment allow --code 12345 --state "$WORK/environment" >"$WORK/bad-code.out" 2>"$WORK/bad-code.err"; then fail "malformed pairing code was accepted"; fi
+if "$BIN" environment allow --code "$PAIR_CODE" "$DEVICE_FP" --state "$WORK/environment" >"$WORK/both-code.out" 2>"$WORK/both-code.err"; then fail "mixing --code and fingerprint was accepted"; fi
+if "$BIN" environment clients --state "$WORK/environment" | grep -Fq "$DEVICE_FP"; then fail "a refused code attempt added the device to the allowlist"; fi
+pass "wrong, malformed and combined --code forms were refused without changing the allowlist"
+
+# Approving by pairing code applies to a new session through the already running forward and agent.
+"$BIN" environment allow --code "$PAIR_CODE" --state "$WORK/environment" >"$WORK/allow.out" || { cat "$WORK/allow.out" >&2; fail "environment allow --code failed"; }
+grep -Fq "allowed $DEVICE_FP" "$WORK/allow.out" || { cat "$WORK/allow.out" >&2; fail "environment allow --code did not allow the refused device fingerprint"; }
 [ "$(perm "$WORK/environment/allowed-clients.json")" = "600" ] || fail "allowed-clients.json is not mode 0600"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert not any(c["fingerprint"]==sys.argv[2] for c in d["pending"])' "$WORK/environment/pending-clients.json" "$DEVICE_FP" || fail "approved device stayed in pending-clients.json"
 "$BIN" environment clients --state "$WORK/environment" >"$WORK/clients.out" || fail "environment clients failed"
 grep -Fxq "$DEVICE_FP" "$WORK/clients.out" || { cat "$WORK/clients.out" >&2; fail "environment clients did not list the allowed fingerprint"; }
 if ! curl -fsS --max-time 20 "http://127.0.0.1:$DENIED_LOCAL/index.txt" -o "$WORK/got-allowed-live.txt" 2>"$WORK/curl-allowed-live.err"; then
   cat "$WORK/curl-allowed-live.err" "$WORK/forward-denied.log" "$WORK/environment1.log" >&2
-  fail "forward still refused after the device was allowed"
+  fail "forward still refused after the device was allowed by code"
 fi
-cmp -s "$WORK/www/index.txt" "$WORK/got-allowed-live.txt" || fail "body differs after the live allowlist change"
-pass "environment allow and clients worked locally and a new session passed without restarting the agent or forward"
+cmp -s "$WORK/www/index.txt" "$WORK/got-allowed-live.txt" || fail "body differs after the live code allowlist change"
+pass "environment allow --code and clients worked locally and a new session passed without restarting the agent or forward"
 
 # Removing the fingerprint refuses the next session on the same processes.
 PIN_BEFORE_REMOVE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
@@ -245,7 +286,7 @@ if grep -Fq "removed-probe-unlisted" "$WORK/http.log"; then fail "environment di
 PIN_AFTER_REMOVE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["environments"]["dev"])' "$WORK/client/pins.json")"
 [ "$PIN_AFTER_REMOVE" = "$PIN_BEFORE_REMOVE" ] || fail "a refused session changed pins.json"
 "$BIN" environment allow "$DEVICE_FP" --state "$WORK/environment" >"$WORK/reallow.out" || { cat "$WORK/reallow.out" >&2; fail "environment allow after remove failed"; }
-pass "environment remove refused the next session immediately and kept the saved pin"
+pass "environment remove refused the next session immediately and kept the saved pin, and full fingerprint allow restored access"
 kill "$DENIED_PID" 2>/dev/null || true
 wait "$DENIED_PID" 2>/dev/null || true
 

@@ -47,15 +47,17 @@ fastconnect fingerprint
 fastconnect environments
 ```
 
-`login` prints the device's full fingerprint. The `fingerprint` command prints it again later. On the environment machine, as the normal user that runs the agent, allow that fingerprint:
+`login` prints the device's full fingerprint. The `fingerprint` command prints it again later. You do not need to copy that 64-character value to allow the device. Start a forward and open a connection to it. The first session is refused, and `forward` logs a six-digit pairing code with the exact command to run. On the environment machine, as the normal user that runs the agent and without `sudo`, run:
 
 ```sh
-fastconnect environment allow <fingerprint>
+fastconnect environment allow --code 482913
 ```
 
-The environment refuses this device until its fingerprint is in the local allowlist. On a refused session, `forward` logs `access denied`, prints the same fingerprint, and resets the local connection. The environment logs the refused fingerprint. Changes to the allowlist apply to new sessions without a restart.
+Use the code your `forward` printed, within 10 minutes. Or run `fastconnect environment allow <fingerprint>` on the environment with the full fingerprint from `fingerprint`.
 
-The `environments` command lists enrolled environments. The environment you set up should say `online`. If it says `offline`, check the environment service first. Being listed as `online` does not allow this device yet. You must add its fingerprint on the environment.
+The environment refuses this device until it is allowed locally. On a refused session, `forward` logs `access denied for this device`, prints the pairing code and full fingerprint, and resets the local connection. It saves no pin for a refused session. The environment logs the refused fingerprint and pairing code. Changes to the allowlist apply to new sessions without a restart.
+
+The `environments` command lists enrolled environments. The environment you set up should say `online`. If it says `offline`, check the environment service first. Being listed as `online` does not allow this device yet. You must allow it on the environment.
 
 ## 3. Forward a port
 
@@ -70,7 +72,7 @@ When it is ready, `forward` prints `listen: 127.0.0.1:LOCAL_PORT`. That line is 
 
 Each local TCP connection gets its own session. A dropped session does not resume. A new local connection opens a new session. A refused or aborted session resets the local connection so a local app cannot mistake it for a complete transfer.
 
-If `forward` reports `access denied`, the environment does not allow this device's fingerprint. Run `fastconnect fingerprint` here and allow that value on the environment. If it reports that the port is not allowed, the environment started with `--allow-ports` and the list does not include that port. The environment owner must add it there.
+If `forward` reports `access denied for this device`, the environment does not allow this device yet. Run the `fastconnect environment allow --code <code>` command from the refusal log on the environment within 10 minutes, as the normal service user without `sudo`. Or allow the full fingerprint with `fastconnect fingerprint`. If it reports that the port is not allowed, the environment started with `--allow-ports` and the list does not include that port. The environment owner must add it there.
 
 > [!TIP]
 > The local listener binds to `127.0.0.1` on your computer. Other machines cannot use it. Use `--state DIR` on any command to move its state, or set `FASTCONNECT_HOME` to replace `~/.config/fastconnect`.

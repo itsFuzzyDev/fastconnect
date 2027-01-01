@@ -82,6 +82,8 @@ func TestEnvironmentAccessHelp(t *testing.T) {
 		{"--state=allow", "--help"},
 		{"--allow-ports", "remove", "--help"},
 		{"--allow-ports=clients", "--help"},
+		{"--code", "allow", "--help"},
+		{"--code=clients", "--help"},
 	} {
 		out, err := captureStdout(t, func() error { return run("environment", args) })
 		if err != nil {

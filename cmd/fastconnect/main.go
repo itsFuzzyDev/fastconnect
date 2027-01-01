@@ -22,6 +22,7 @@ Usage:
   fastconnect environment '<invite>' [--allow-ports 22,3000] [--enroll-only] [--state DIR]
   fastconnect environment [--allow-ports 22,3000] [--state DIR]
   fastconnect environment allow FINGERPRINT [--state DIR]
+  fastconnect environment allow --code CODE [--state DIR]
   fastconnect environment remove FINGERPRINT [--state DIR]
   fastconnect environment clients [--state DIR]
   fastconnect login '<invite>' [--state DIR]
@@ -34,12 +35,14 @@ Forward prints listen: 127.0.0.1:PORT when ready. It is an address for any
 TCP service, not a URL. Run fastconnect help COMMAND for options and details.
 
 Environment access:
-  An environment refuses every device until you add its fingerprint. Run
-  fastconnect fingerprint on the device, then run fastconnect environment allow
-  with that fingerprint on the environment. Without --allow-ports, allowed
-  devices can reach every loopback port. With it, they can reach only the
-  listed ports. Targets are always on environment loopback: the agent tries
-  127.0.0.1 first, then ::1, and never another address.
+  An environment refuses every device until you allow it. A refused device prints
+  a six-digit pairing code. Run fastconnect environment allow --code CODE on the
+  environment within 10 minutes, or pass the full device fingerprint from
+  fastconnect fingerprint. Run allow, remove and clients as the normal user
+  that runs the environment service, without sudo. Without --allow-ports, allowed
+  devices can reach every loopback port. With it, they can reach only the listed
+  ports. Targets are always on environment loopback: the agent tries 127.0.0.1
+  first, then ::1, and never another address.
 
 Removal:
   remove-client and remove-environment invalidate the credential, delete

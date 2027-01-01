@@ -97,7 +97,39 @@ After the inner TLS handshake and before any target bytes, the environment sends
 
 Any other status value is a protocol error. The device reads exactly one byte before it relays any bytes in either direction. It logs a clear access denied error for `1` or `2`, closes the data WebSocket, and resets the local TCP connection. No pin is saved for a refused session.
 
-The environment logs the refused client fingerprint for every `1` or `2` reply. It never dials the target for a refused session. It reads `allowed-clients.json` again for each new session, so local additions and removals apply without a restart. Only the local CLI changes this file. The environment never adds a fingerprint automatically and never accepts an allowlist entry from the hub or from a dial command. Without `--allow-ports`, every loopback port is available to an allowed device. With it, only the listed ports are available and the check happens before the target dial.
+The environment logs the refused client fingerprint for every `1` or `2` reply and never dials the target for a refused session. For status `1` on an unlisted fingerprint, the log also includes a six-digit pairing code. On status `1`, the device log keeps `access denied for this device`, prints the code derived from the pinned environment fingerprint and its own fingerprint (which equals the environment's code when the environment recorded the refusal), the command `fastconnect environment allow --code CODE` to run on the environment, and the full device fingerprint for manual fallback. Because status byte `1` is the same whether or not pending storage succeeded, the device states that the code works only if the environment recorded this refusal in the last 10 minutes. Neither side sends new protocol bytes for the code.
+
+The environment reads `allowed-clients.json` again for each new session, so local additions and removals apply without a restart. Only the local CLI changes this file. The environment never adds a fingerprint automatically and never accepts an allowlist entry from the hub or from a dial command. Without `--allow-ports`, every loopback port is available to an allowed device. With it, only the listed ports are available and the check happens before the target dial.
+
+### Pairing codes and local approval
+
+A pairing code lets an operator approve a recently refused device on the environment machine without copying a 64-character fingerprint. It does not change the wire protocol or grant access by itself.
+
+Both sides derive the code after the inner TLS handshake from the environment certificate fingerprint (`E`, 32 raw bytes decoded from hex) and the device certificate fingerprint (`D`, 32 raw bytes decoded from hex). Fixed order is `E` then `D`:
+
+1. Compute `SHA-256(ASCII("fastconnect-pairing-code-v1") || 0x00 || E || D)`.
+2. Take the first 8 digest bytes as an unsigned big-endian integer `n`.
+3. Format `n mod 1000000` as six decimal digits with leading zeros.
+
+Both fingerprints must be valid 64-character lowercase hex strings. The device uses the environment fingerprint it verified during certificate pinning and its own certificate fingerprint. The environment uses its own certificate fingerprint and the client certificate fingerprint from mTLS.
+
+Pending refusal state on the environment:
+
+- When the environment refuses an unlisted fingerprint with status `1`, it records `fingerprint` and `refused_at` (UTC time) in `pending-clients.json` in its state dir. It stores no keys or tokens.
+- Writes hold an exclusive `flock` on `pending-clients.json.lock` and replace `pending-clients.json` atomically with mode `0600`.
+- Reconnecting the same device refreshes its timestamp without duplicates. Expired entries are pruned on write. At most the 64 most recent unexpired entries are kept.
+- Entries expire after 10 minutes. Entries with a timestamp in the future relative to the approving host clock are not treated as unexpired.
+- A malformed `pending-clients.json`, invalid or duplicate fingerprint, zero timestamp, or more than 64 stored entries fails closed for `--code` approval. The agent never auto-allows from this file and does not overwrite a corrupt file during refusal recording.
+
+`fastconnect environment allow --code CODE [--state DIR]`:
+
+- `CODE` must be exactly six ASCII digits `0-9`. Combining `--code` with a positional `FINGERPRINT`, or passing `--code` to `remove`, `clients`, or the agent start command, is an error.
+- Approval loads this environment's `identity.pem` fingerprint, filters unexpired pending records, and computes codes from the stored device fingerprints. It reads only local state and never asks the hub.
+- Zero matches returns an error and leaves `allowed-clients.json` unchanged. More than one distinct matching fingerprint returns an ambiguous-code error naming the candidate fingerprints and leaves `allowed-clients.json` unchanged. An approval never adds more than one fingerprint.
+- Exactly one match adds that full fingerprint through the same atomic, locked `allowed-clients.json` update as fingerprint approval and removes the matched pending record. Repeating an approval after its pending record is removed fails with no matching pending device; approving an already allowed pending fingerprint prints `already allowed`.
+- `fastconnect environment allow FINGERPRINT`, `environment remove FINGERPRINT`, and `environment clients` work as before, except all three local access commands refuse to run when the effective UID is `0`. After `allow FINGERPRINT` succeeds, it also removes any pending record for that exact fingerprint under the pending lock (sequentially after releasing the allowlist lock, rewriting the pending file only if a record was removed). An `environment remove FINGERPRINT` later cannot be undone by an older pending code. They print a message telling the operator to run them as the normal user that runs the environment service, without `sudo`. They never `chown` or repair file ownership. The environment service itself is unchanged and may run under whatever user its operator configured (the systemd installer uses a normal user).
+
+A six-digit code has about 20 bits of search space, but guessing one is not enough to grant access. A code only selects a device fingerprint that already completed mutual TLS with this environment, presented a certificate on the environment's local pending list within 10 minutes, and matched uniquely. An attacker would still need local shell access as the environment service user to run `environment allow`, which already allows editing `allowed-clients.json` directly.
 
 Pin rule for devices:
 
@@ -116,6 +148,7 @@ The device accepts local TCP connections on `127.0.0.1` only. The reference clie
 | Item | Value |
 | --- | --- |
 | Invite lifetime | 10 minutes, one use |
+| Pairing code lifetime | 10 minutes from the device refusal; at most 64 pending devices stored |
 | Control connections per environment | 1 current, a new one replaces the old |
 | Concurrent sessions per environment, per device | 32 each |
 | Wait for the environment data socket after dial | 10 seconds |
@@ -152,5 +185,5 @@ These timers apply to each TCP connection that fastconnect owns. A reverse proxy
 All are written atomically with mode 0600 in directories created mode 0700.
 
 - Hub `hub.json`: `version`, `admin_token_sha256`, `environments` and `clients` keyed by name with `name`, `token_sha256`, `fingerprint`, `created_at`, and `invites` keyed by `code_sha256` with `kind`, `name`, `code_sha256`, `expires_at`.
-- Environment `config.json`: `{"hub":"https://...","name":"dev","token":"..."}` plus `identity.pem` holding its private key and certificate, plus optional `allowed-clients.json`: `{"clients":["<64 hex fingerprint>","..."]}` sorted by fingerprint. A missing file means no client is allowed.
+- Environment `config.json`: `{"hub":"https://...","name":"dev","token":"..."}` plus `identity.pem` holding its private key and certificate, plus optional `allowed-clients.json`: `{"clients":["<64 hex fingerprint>","..."]}` sorted by fingerprint. A missing file means no client is allowed. Optional `pending-clients.json`: `{"pending":[{"fingerprint":"<64 hex>","refused_at":"<RFC3339 time>"}]}` holds unexpired refused unlisted devices for code approval (mode 0600, `pending-clients.json.lock` lock). Neither file is ever sent to the hub.
 - Client `config.json`: same shape for the device, plus `identity.pem`, plus `pins.json`: `{"environments":{"dev":"<64 hex fingerprint>"}}`. Only `fastconnect forget-pin dev` removes that entry. Deleting it is never automatic.

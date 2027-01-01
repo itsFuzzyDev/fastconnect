@@ -49,22 +49,22 @@ Targets are always on the loopback of the environment machine. The agent tries `
 
 ## 3. Allow your device
 
-A new environment refuses every device. After you log in on your computer, run there:
+A new environment refuses every device. Try to use the environment from your computer first, for example with `fastconnect forward my-environment 8080:3000`. On a refused session, `forward` logs `access denied for this device` and prints a six-digit pairing code plus the exact command to run. On the environment machine, run that command as the same normal user that runs the service, without `sudo`:
 
 ```sh
-fastconnect fingerprint
-```
-
-Copy the 64-character fingerprint it prints. On the environment machine, as the same normal user that runs the service, run:
-
-```sh
-fastconnect environment allow <fingerprint>
+fastconnect environment allow --code 482913
 fastconnect environment clients
 ```
 
-The second command lists the allowed fingerprints. The running service reads this local list for each new session. It needs no restart after you add or remove an entry. To remove access for new sessions, run `fastconnect environment remove <fingerprint>` as that same user. Removing a fingerprint blocks new sessions from that device. It leaves the environment enrolled and its hub token valid. To revoke the environment itself, use `fastconnect remove-environment` on the [hub](hub.md#remove-a-client-or-environment).
+Replace `482913` with the code your device printed. You can also read codes from the agent log with `sudo journalctl -u fastconnect-environment -n 50 --no-pager`, but run `fastconnect environment allow` itself without `sudo`. The command refuses to run as root so it cannot create root-owned files in your state directory or write to `/root`.
 
-The hub cannot add entries to this list. Add only fingerprints you read from your own logged-in devices.
+Pairing codes expire after 10 minutes and only match a device refused by this environment in that window. If two pending devices share a code, the command refuses and adds nothing.
+
+You can still allow a full 64-character fingerprint instead. Run `fastconnect fingerprint` on your computer, then run `fastconnect environment allow <fingerprint>` on the environment as the normal service user without `sudo`.
+
+`environment clients` lists the allowed full fingerprints. The running service reads this local list for each new session. It needs no restart after you add or remove an entry. To remove access for new sessions, run `fastconnect environment remove <fingerprint>` as that same user without `sudo`. Removing a fingerprint blocks new sessions from that device. It leaves the environment enrolled and its hub token valid. To revoke the environment itself, use `fastconnect remove-environment` on the [hub](hub.md#remove-a-client-or-environment).
+
+The hub cannot add entries to this list. Approve only codes from sessions you started yourself and fingerprints you read from your own logged-in devices.
 
 ## 4. Check the service
 
@@ -73,7 +73,7 @@ systemctl status fastconnect-environment --no-pager
 sudo journalctl -u fastconnect-environment -n 50 --no-pager
 ```
 
-To follow the logs live, run `sudo journalctl -u fastconnect-environment -f`. Press Ctrl-C to stop. After you log in on your computer, `fastconnect environments` should list `my-environment` as `online`. After you allow the device fingerprint, a `fastconnect forward` session should reach the target.
+To follow the logs live, run `sudo journalctl -u fastconnect-environment -f`. Press Ctrl-C to stop. After you log in on your computer, `fastconnect environments` should list `my-environment` as `online`. After you allow the device with a code or fingerprint, a `fastconnect forward` session should reach the target.
 
 ## Restarts and updates
 
@@ -96,7 +96,7 @@ cd fastconnect
 dist/fastconnect-darwin-arm64 environment '<environment-invite>'
 ```
 
-The command enrolls, saves state in `~/.config/fastconnect/environment`, and reconnects in the foreground. Press Ctrl-C to stop it. To start it again from saved config, run `dist/fastconnect-darwin-arm64 environment`. Add `--allow-ports 22,3000` to either command to limit the allowed loopback ports. Run `dist/fastconnect-darwin-arm64 environment allow <fingerprint>` as the same user to allow a device.
+The command enrolls, saves state in `~/.config/fastconnect/environment`, and reconnects in the foreground. Press Ctrl-C to stop it. To start it again from saved config, run `dist/fastconnect-darwin-arm64 environment`. Add `--allow-ports 22,3000` to either command to limit the allowed loopback ports. Run `dist/fastconnect-darwin-arm64 environment allow --code <code>` or `dist/fastconnect-darwin-arm64 environment allow <fingerprint>` as the same normal user without `sudo` to allow a device.
 
 </details>
 

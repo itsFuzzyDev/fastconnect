@@ -340,7 +340,11 @@ func forwardConn(ctx context.Context, cfg savedConfig, id *identity.Identity, pi
 	switch status {
 	case innerReady:
 	case innerDenyFingerprint:
-		logger.Printf("environment %q port %d: access denied for this device. Ask the environment owner to allow fingerprint %s with: fastconnect environment allow %s", environmentName, remotePort, id.Fingerprint, id.Fingerprint)
+		if code, codeErr := identity.PairingCode(expected, id.Fingerprint); codeErr == nil {
+			logger.Printf("environment %q port %d: access denied for this device. Pairing code %s (works only if the environment recorded this refusal in the last 10 minutes). Run on the environment as the normal user that runs the service, without sudo: fastconnect environment allow --code %s. Full device fingerprint: %s (or run: fastconnect environment allow %s)", environmentName, remotePort, code, code, id.Fingerprint, id.Fingerprint)
+		} else {
+			logger.Printf("environment %q port %d: access denied for this device. Ask the environment owner to allow fingerprint %s with: fastconnect environment allow %s", environmentName, remotePort, id.Fingerprint, id.Fingerprint)
+		}
 		ws.CloseNow()
 		return
 	case innerDenyPort:
