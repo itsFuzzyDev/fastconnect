@@ -3,7 +3,7 @@
 **[Set up fastconnect](setup.md)** | [How it works](#the-three-roles) | [Use it](#use-it) | [Work on it](#work-on-fastconnect)
 
 > [!NOTE]
-> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, and the hub backup and restore scripts have passed temp-directory tests. A real systemd install, a live hub update or restore under systemd, and a two-machine deployment have not run yet. No release binaries are published yet. See [Current limits](#current-limits) before you rely on it.
+> fastconnect is an early release. The Linux systemd installer has passed dry-run checks, and the hub backup and restore scripts have passed temp-directory tests. A real systemd install, a live hub update or restore under systemd, and a two-machine deployment have not run yet. Preview binaries and checksums are on the [releases page](https://github.com/itsFuzzyDev/fastconnect/releases). See [Current limits](#current-limits) before you rely on it.
 
 fastconnect connects your computer to TCP services on your own machines. You run a small hub on a machine with a public address. Each machine you want to reach runs an environment agent. Your computer runs the fastconnect client and forwards local ports to ports on that environment.
 
@@ -44,6 +44,14 @@ sudo ./scripts/install.sh hub
 ```
 
 That installs the hub as a systemd service on loopback and prints an admin token once. It builds from the current checkout and ignores `dist/`. Then point `hub.example.com` at the machine and put Caddy in front for HTTPS. The guide has the Caddyfile, plus [update, backup, rollback, and new-VPS recovery steps](setup/hub.md#update-the-hub).
+
+You can also use a preview binary from the [releases page](https://github.com/itsFuzzyDev/fastconnect/releases) without building from source. Download the binary for your machine and `SHA256SUMS` into one folder. Run `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux. Every line must say `OK`. Make the binary executable with `chmod +x fastconnect-darwin-arm64` or `chmod +x fastconnect-linux-amd64`. To install a downloaded Linux binary as the hub service, run this from the checkout, with the absolute path to the binary:
+
+```sh
+sudo FASTCONNECT_BIN="$PWD/fastconnect-linux-amd64" ./scripts/install.sh hub
+```
+
+The installer still needs the checkout for its service scripts, but it uses the binary you name and does not build. You can also run the macOS binary directly from a terminal. The build script remains the path for contributors and for machines without a matching binary.
 
 The build script makes binaries for Apple Silicon macOS and Linux on amd64 and arm64. The automated service install works on Linux with systemd. Apple Silicon macOS can run the binary directly from a terminal. Windows has no build yet, and Intel Macs have no prebuilt binary. Only the Linux service setup is automated today. For an old home computer or a router behind CGNAT, see the [hub options](setup/hub.md#more-ways-to-run-the-hub).
 
