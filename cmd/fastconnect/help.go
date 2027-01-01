@@ -86,6 +86,7 @@ Usage:
   fastconnect environment '<invite>' [options]
   fastconnect environment [options]
   fastconnect environment allow FINGERPRINT [--state DIR]
+  fastconnect environment allow --code CODE [--state DIR]
   fastconnect environment remove FINGERPRINT [--state DIR]
   fastconnect environment clients [--state DIR]
 
@@ -98,10 +99,11 @@ Options for enrollment and start:
   --enroll-only        Save the enrolled config and identity, then exit without starting the agent.
   --state DIR          State directory for this environment. Overrides FASTCONNECT_HOME and the default.
 
-Access commands:
+Access commands (run as the normal service user, without sudo; root is refused):
   allow FINGERPRINT    Add one device certificate fingerprint to the local allowlist.
+  allow --code CODE    Allow one recent refused device that matches six-digit pairing code CODE.
   remove FINGERPRINT   Remove one fingerprint from the local allowlist.
-  clients              List allowed fingerprints. An empty list refuses every device.
+  clients              List allowed fingerprints. Prints no allowed clients when the list is empty.
 
 Run fastconnect environment allow --help for details about an access command.
 `
@@ -110,12 +112,19 @@ const environmentAllowHelp = `fastconnect environment allow - allow one device o
 
 Usage:
   fastconnect environment allow FINGERPRINT [--state DIR]
+  fastconnect environment allow --code CODE [--state DIR]
 
-The device must print its own fingerprint with fastconnect fingerprint or during login. The hub
-cannot add a device to this list. Changes apply to new sessions without a restart. Run this as
-the normal user that runs the environment service, not with sudo.
+With --code, CODE is the six-digit pairing code that a refused device prints. It matches only
+a device refused by this environment in the last 10 minutes. A wrong, expired, corrupt or
+ambiguous code adds nothing. Full fingerprint mode adds FINGERPRINT directly. Both modes
+write the full fingerprint to the local allowlist and remove any matching pending entry.
+
+The hub cannot add a device to this list. Changes apply to new sessions without a restart.
+Run this as the normal user that runs the environment service, without sudo. Running as root
+is refused.
 
 Options:
+  --code CODE   Six-digit pairing code from a refused device session (000000 to 999999).
   --state DIR   Environment state directory. Overrides FASTCONNECT_HOME and the default.
 `
 
@@ -125,7 +134,8 @@ Usage:
   fastconnect environment remove FINGERPRINT [--state DIR]
 
 The fingerprint is removed from the local allowlist. New sessions from that device are refused.
-Existing sessions are not closed. Run this as the normal user that runs the environment service.
+Existing sessions are not closed. Run this as the normal user that runs the environment service,
+without sudo. Running as root is refused.
 
 Options:
   --state DIR   Environment state directory. Overrides FASTCONNECT_HOME and the default.
@@ -137,7 +147,8 @@ Usage:
   fastconnect environment clients [--state DIR]
 
 Each line is the full certificate fingerprint of one allowed device. When the list is empty, the command
-prints no allowed clients. Run this as the normal user that runs the environment service.
+prints no allowed clients. Run this as the normal user that runs the environment service, without sudo.
+Running as root is refused.
 
 Options:
   --state DIR   Environment state directory. Overrides FASTCONNECT_HOME and the default.
@@ -149,7 +160,8 @@ Usage:
   fastconnect login '<invite>' [--state DIR]
 
 The invite must be for a client. Login saves the device identity and token, then prints the full
-device fingerprint. Allow that fingerprint on each environment this device needs to reach.
+device fingerprint. Allow this device on each environment this device needs to reach, either with
+the pairing code from a refused session or with this fingerprint.
 
 Options:
   --state DIR   Client state directory. Overrides FASTCONNECT_HOME and the default.
@@ -161,7 +173,8 @@ Usage:
   fastconnect fingerprint [--state DIR]
 
 Print the full fingerprint of the logged-in client device. Use this value with
-fastconnect environment allow on an environment machine.
+fastconnect environment allow on an environment machine, or use the six-digit pairing code
+that fastconnect forward prints when a session is refused.
 
 Options:
   --state DIR   Client state directory. Overrides FASTCONNECT_HOME and the default.
@@ -266,11 +279,11 @@ func printCommandHelp(cmd string, args []string) error {
 		for i := 0; i < len(args); i++ {
 			arg := args[i]
 			// Skip flag values so a state directory named allow or clients is not a help topic.
-			if arg == "--state" || arg == "--allow-ports" {
+			if arg == "--state" || arg == "--allow-ports" || arg == "--code" {
 				i++
 				continue
 			}
-			if strings.HasPrefix(arg, "--state=") || strings.HasPrefix(arg, "--allow-ports=") {
+			if strings.HasPrefix(arg, "--state=") || strings.HasPrefix(arg, "--allow-ports=") || strings.HasPrefix(arg, "--code=") {
 				continue
 			}
 			if arg == "allow" || arg == "remove" || arg == "clients" {

@@ -26,15 +26,18 @@ import (
 )
 
 func runEnvironment(args []string) error {
-	p, err := parseFlags(args, []string{"state", "allow-ports"}, []string{"enroll-only"})
+	p, err := parseFlags(args, []string{"state", "allow-ports", "code"}, []string{"enroll-only"})
 	if err != nil {
 		return err
 	}
 	if len(p.pos) > 0 {
 		switch p.pos[0] {
 		case "allow", "remove", "clients":
-			return runEnvironmentAccess(p.pos, p)
+			return runEnvironmentAccess(p.pos, p, os.Geteuid())
 		}
+	}
+	if _, ok := p.vals["code"]; ok {
+		return errors.New("--code works only with environment allow")
 	}
 	if len(p.pos) > 1 {
 		return errors.New("usage: fastconnect environment [INVITE] [--allow-ports 22,3000] [--enroll-only] [--state DIR]")
@@ -112,25 +115,34 @@ func runEnvironment(args []string) error {
 	})
 }
 
-func runEnvironmentAccess(pos []string, p *parsedFlags) error {
+func runEnvironmentAccess(pos []string, p *parsedFlags, euid int) error {
+	if err := checkEnvironmentAccessUser(euid); err != nil {
+		return err
+	}
 	if p.bools["enroll-only"] {
 		return errors.New("--enroll-only works only with an environment invite")
 	}
 	if _, ok := p.vals["allow-ports"]; ok {
 		return errors.New("--allow-ports works only when the environment service starts")
 	}
+	code, hasCode := p.vals["code"]
+	if hasCode && pos[0] != "allow" {
+		return errors.New("--code works only with environment allow")
+	}
 	dir, err := stateDir("environment", p.vals["state"])
 	if err != nil {
 		return err
 	}
 	switch pos[0] {
-	case "allow", "remove":
-		if len(pos) != 2 {
-			return fmt.Errorf("usage: fastconnect environment %s FINGERPRINT [--state DIR]", pos[0])
-		}
-		fp := pos[1]
-		if pos[0] == "allow" {
-			added, err := addAllowedClient(dir, fp)
+	case "allow":
+		if hasCode {
+			if len(pos) != 1 {
+				return errors.New("use either --code CODE or FINGERPRINT with environment allow, not both")
+			}
+			if !validPairingCode(code) {
+				return errors.New("--code must be exactly six digits (000000 to 999999)")
+			}
+			fp, added, err := allowPendingCode(dir, code, time.Now())
 			if err != nil {
 				return err
 			}
@@ -141,6 +153,29 @@ func runEnvironmentAccess(pos []string, p *parsedFlags) error {
 			}
 			return nil
 		}
+		if len(pos) != 2 {
+			return errors.New("usage: fastconnect environment allow FINGERPRINT [--state DIR] or fastconnect environment allow --code CODE [--state DIR]")
+		}
+		fp := pos[1]
+		added, err := addAllowedClient(dir, fp)
+		if err != nil {
+			return err
+		}
+		// Sequential locks: addAllowedClient has already released its lock.
+		if _, err := removePendingClient(dir, fp); err != nil {
+			fmt.Fprintf(os.Stderr, "fastconnect: warning: allowed-clients updated, but pending record for %s could not be cleared: %v\n", fp, err)
+		}
+		if added {
+			fmt.Printf("allowed %s\n", fp)
+		} else {
+			fmt.Printf("already allowed %s\n", fp)
+		}
+		return nil
+	case "remove":
+		if len(pos) != 2 {
+			return errors.New("usage: fastconnect environment remove FINGERPRINT [--state DIR]")
+		}
+		fp := pos[1]
 		removed, err := removeAllowedClient(dir, fp)
 		if err != nil {
 			return err
@@ -312,8 +347,15 @@ func (a *environmentAgent) dial(ctx context.Context, session string, port int) {
 		a.logger.Printf("data session port %d: refused client fingerprint %s: %v", port, fingerprint, err)
 		status = innerDenyFingerprint
 	} else if !allowed[fingerprint] {
-		a.logger.Printf("data session port %d: refused client fingerprint %s: not in local allowlist", port, fingerprint)
 		status = innerDenyFingerprint
+		code, codeErr := identity.PairingCode(a.id.Fingerprint, fingerprint)
+		if codeErr != nil {
+			a.logger.Printf("data session port %d: refused client fingerprint %s: not in local allowlist", port, fingerprint)
+		} else if pendErr := recordPendingClient(a.dir, fingerprint, time.Now()); pendErr != nil {
+			a.logger.Printf("data session port %d: refused client fingerprint %s: not in local allowlist; pairing code %s cannot be approved (pending record not saved: %v)", port, fingerprint, code, pendErr)
+		} else {
+			a.logger.Printf("data session port %d: refused client fingerprint %s: not in local allowlist; pairing code %s (valid 10 minutes), run fastconnect environment allow --code %s as the normal service user without sudo", port, fingerprint, code, code)
+		}
 	} else if a.allowedPorts != nil && !a.allowedPorts[port] {
 		a.logger.Printf("data session port %d: refused allowed client fingerprint %s: port not in --allow-ports", port, fingerprint)
 		status = innerDenyPort

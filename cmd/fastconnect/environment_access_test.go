@@ -60,12 +60,11 @@ func fakeHubDial(t *testing.T, ctx context.Context, agent *environmentAgent, fak
 	}))
 	defer srv.Close()
 
-	oldHub := agent.cfg.Hub
-	agent.cfg.Hub = srv.URL
-	defer func() { agent.cfg.Hub = oldHub }()
+	localAgent := *agent
+	localAgent.cfg.Hub = srv.URL
 	done := make(chan struct{})
 	go func() {
-		agent.dial(ctx, "session-0123456789abcdef", port)
+		localAgent.dial(ctx, "session-0123456789abcdef", port)
 		close(done)
 	}()
 	var got fakeDataResult

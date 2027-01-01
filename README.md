@@ -59,20 +59,29 @@ The list shows each enrolled environment as `online` or `offline`.
 
 Every command has its own help page. For example, `fastconnect forward --help` explains the port pairs, and `fastconnect environment allow --help` explains local access changes. `fastconnect help COMMAND` prints the same page.
 
-An environment refuses every device until you allow its fingerprint. `login` prints the device fingerprint, and you can print it again later:
+An environment refuses every device until you allow it locally. Try to forward first. `forward` refuses the connection and prints `access denied for this device` with a six-digit pairing code and the exact command to run:
 
 ```sh
-fastconnect fingerprint
-```
+# On your computer, when forward prints a refusal:
+# access denied for this device. Pairing code 482913 (works only if the environment recorded this refusal in the last 10 minutes).
 
-On the environment machine, as the normal user that runs the agent, allow that fingerprint:
-
-```sh
-fastconnect environment allow <fingerprint>
+# On the environment machine, as the normal user that runs the agent (never with sudo):
+fastconnect environment allow --code 482913
 fastconnect environment clients
 ```
 
-The running agent reads the local allowlist for each new session, so it needs no restart. Only a device with an allowed fingerprint can reach an environment loopback service. The hub cannot add entries to that list. `fastconnect environment remove <fingerprint>` removes access for new sessions. The agent logs refused fingerprints.
+Pairing codes last 10 minutes and only match a device that this environment recently refused over mutual TLS. If no pending device matches, or two pending devices share the code, nothing is added. Each code approval adds only one full fingerprint and removes its pending record.
+
+You can also approve by full fingerprint instead of copying the code. `login` and `fastconnect fingerprint` print it on the device:
+
+```sh
+# On the environment machine, as the normal user that runs the agent (without sudo):
+fastconnect environment allow <fingerprint>
+```
+
+`environment allow`, `environment remove` and `environment clients` refuse to run as root or with `sudo`, because root would use `/root` paths or leave root-owned files in your state directory. Run them as the user that runs the environment service.
+
+The running agent reads the local allowlist for each new session, so it needs no restart. Only a device with an allowed fingerprint can reach an environment loopback service. The hub cannot add entries to that list. `fastconnect environment remove <fingerprint>` removes access for new sessions. The agent logs refused fingerprints and their pairing codes.
 
 Forward a local port on your computer to a service port on the environment loopback:
 
@@ -120,7 +129,9 @@ The hub sees environment names, device names, certificate fingerprints, IP addre
 
 The inner pinned session requires TLS 1.3 and negotiates hybrid ML-KEM key exchange. The hub's own TLS listener also offers it. With Caddy or another proxy in front, the outer hop uses whatever key exchange the proxy offers. The inner session between your computer and the environment stays hybrid even when Caddy ends the outer TLS connection. Identity signatures are not post-quantum yet. Environment and device certificates use Ed25519. A public CA certificate uses RSA or ECDSA.
 
-The hub is trusted to route honestly. It can stop service and can see connection metadata. It does not decide which devices may reach an environment loopback. Each environment keeps a local allowlist in `allowed-clients.json` and refuses every device until its full fingerprint is added there. The environment checks the fingerprint after the inner TLS handshake and before it dials the target. A compromised hub cannot add an entry or use its own identity to reach a target while the device is unlisted. The environment also logs the refused fingerprint, and the device shows an access denied error.
+The hub is trusted to route honestly. It can stop service and can see connection metadata. It does not decide which devices may reach an environment loopback. Each environment keeps a local allowlist in `allowed-clients.json` and refuses every device until you allow it locally. The environment checks the fingerprint after the inner TLS handshake and before it dials the target. A compromised hub cannot add an entry or use its own identity to reach a target while the device is unlisted. The environment logs the refused fingerprint and a pairing code, and the device shows an access denied error with the same code.
+
+The pairing code is derived locally from the environment certificate fingerprint and the device certificate fingerprint with SHA-256. Nothing extra is sent on the wire. A code never writes to `allowed-clients.json` on its own. Only a local command run by the normal service user can turn an unexpired, unambiguous pending code into one allowlist entry.
 
 Use `https://` for every remote hub. fastconnect refuses plain `http://` hub URLs unless the host is `localhost`, an address in `127.0.0.0/8`, or `::1`. It checks invite URLs and admin hub arguments when it parses them, and checks the saved hub URL each time a device or environment config loads. A plaintext hub would expose tokens on the network.
 
