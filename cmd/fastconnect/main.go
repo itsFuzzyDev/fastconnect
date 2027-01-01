@@ -12,6 +12,8 @@ import (
 const usageText = `fastconnect relays TCP connections to services on your own environments through a hub.
 
 Usage:
+  fastconnect help [COMMAND]
+  fastconnect COMMAND --help
   fastconnect hub [--listen :8787] [--tls-cert FILE --tls-key FILE] [--state DIR] [--admin-token TOKEN] [--insecure]
   fastconnect add-environment NAME --hub URL [--admin TOKEN]
   fastconnect add-client NAME --hub URL [--admin TOKEN]
@@ -29,7 +31,7 @@ Usage:
   fastconnect forget-pin ENVIRONMENT [--state DIR]
 
 Forward prints listen: 127.0.0.1:PORT when ready. It is an address for any
-TCP service, not a URL.
+TCP service, not a URL. Run fastconnect help COMMAND for options and details.
 
 Environment access:
   An environment refuses every device until you add its fingerprint. Run
@@ -68,10 +70,13 @@ func main() {
 }
 
 func run(cmd string, args []string) error {
+	if cmd == "help" || cmd == "-h" || cmd == "--help" {
+		return printHelp(args)
+	}
+	if wantsHelp(args) {
+		return printCommandHelp(cmd, args)
+	}
 	switch cmd {
-	case "help", "-h", "--help":
-		fmt.Print(usageText)
-		return nil
 	case "hub":
 		return runHub(args)
 	case "add-environment":

@@ -57,6 +57,8 @@ fastconnect environments
 
 The list shows each enrolled environment as `online` or `offline`.
 
+Every command has its own help page. For example, `fastconnect forward --help` explains the port pairs, and `fastconnect environment allow --help` explains local access changes. `fastconnect help COMMAND` prints the same page.
+
 An environment refuses every device until you allow its fingerprint. `login` prints the device fingerprint, and you can print it again later:
 
 ```sh
