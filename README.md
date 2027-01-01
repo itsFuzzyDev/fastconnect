@@ -154,7 +154,9 @@ On the first connection to an environment, a malicious hub can still try to stan
 
 fastconnect is Go 1.26.2 with one dependency, `github.com/coder/websocket`. Run `./scripts/build.sh` to cross-compile binaries into `dist/`.
 
-GitHub Actions runs the format check, `go vet`, the race tests, `./scripts/e2e.sh`, and `./scripts/build.sh` on Linux and macOS for each push and pull request. After those pass, a soak job on the same two systems repeats the race suite 20 times and the end-to-end checks 10 times to find timing failures and flaky tests.
+GitHub Actions runs the format check, `go vet`, the race tests, `./scripts/e2e.sh`, and `./scripts/build.sh` on Linux and macOS for each push to `main` and each pull request. A newer push to a pull request cancels its older run. Pull requests only need these test jobs.
+
+A nightly schedule at 01:00 UTC or a manual workflow run also starts a soak job on both systems after the tests pass. The soak job repeats the race suite 20 times and the end-to-end checks 10 times to find timing failures and flaky tests. It does not run for pull requests or ordinary pushes to `main`.
 
 If you are changing the code, read [AGENTS.md](AGENTS.md) for commands and rules. [PROTOCOL.md](PROTOCOL.md) describes the wire format, state, and TLS details. [setup.md](setup.md) is the deployment guide.
 
