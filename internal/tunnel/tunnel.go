@@ -76,14 +76,16 @@ func (b *Backpressure) Active() bool {
 }
 
 // KeepAliveData sends pings on a data socket so idle paths carry traffic. It
-// does not use a missing pong as proof of death. A paused local reader can stop
-// all reads from this socket, and a stalled downstream hop can delay pongs after
-// this side's writes fit in socket buffers. A data socket therefore sends no
-// ping while stalled reports true, and a ping timeout continues the loop. Other
-// ping errors, such as a closed socket or a failed control write, close the
-// socket and return the error. Dead data peers are cleaned up by TCP keepalive
-// and a TCP retransmission timeout (TCP_USER_TIMEOUT on Linux,
-// TCP_RXT_CONNDROPTIME on macOS); see PROTOCOL.md for the bounds.
+// does not use a missing pong or a ping timeout as proof of death. A paused local
+// reader can stop all reads from this socket, and a write lock held by a blocked
+// relay write can outlast both the library's 5 second control write timeout and
+// wait. A data socket therefore skips a ping while stalled (when non-nil) reports
+// true, and continues after any DeadlineExceeded error from Ping, whether from
+// the outer wait or the library's inner 5 second write lock timeout. Other ping
+// errors, such as a closed socket or a broken TCP connection, close the socket and
+// return the error. Dead data peers are cleaned up by TCP keepalive and a TCP
+// retransmission timeout (TCP_USER_TIMEOUT on Linux, TCP_RXT_CONNDROPTIME on
+// macOS); see PROTOCOL.md for the bounds.
 func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait time.Duration, stalled func() bool) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -97,13 +99,12 @@ func KeepAliveData(ctx context.Context, conn *websocket.Conn, interval, wait tim
 			}
 			pctx, cancel := context.WithTimeout(ctx, wait)
 			err := conn.Ping(pctx)
-			timedOut := errors.Is(pctx.Err(), context.DeadlineExceeded)
 			cancel()
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil
 				}
-				if timedOut {
+				if errors.Is(err, context.DeadlineExceeded) {
 					continue
 				}
 				conn.CloseNow()
