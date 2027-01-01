@@ -67,6 +67,77 @@ func TestKeepAliveStopsWhenPeerIsSilent(t *testing.T) {
 	}
 }
 
+func TestKeepAliveCancellationDuringPingLeavesConnectionOpen(t *testing.T) {
+	pingSeen := make(chan struct{})
+	delivered := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			OnPingReceived: func(context.Context, []byte) bool {
+				once.Do(func() { close(pingSeen) })
+				return false
+			},
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			typ, data, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			if typ == websocket.MessageBinary && string(data) == "still-open" {
+				close(delivered)
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 2*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	cancelDial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	go conn.CloseRead(context.Background())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		result <- KeepAlive(ctx, conn, 20*time.Millisecond, time.Second)
+	}()
+	select {
+	case <-pingSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("KeepAlive never sent a ping")
+	}
+	// The peer deliberately does not pong. Cancel while Ping waits for it.
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("KeepAlive reported an error for an intentional stop: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("KeepAlive did not stop when canceled during a ping")
+	}
+
+	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelWrite()
+	if err := conn.Write(writeCtx, websocket.MessageBinary, []byte("still-open")); err != nil {
+		t.Fatalf("connection was closed by an intentional KeepAlive stop: %v", err)
+	}
+	select {
+	case <-delivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("peer did not receive data after KeepAlive stopped")
+	}
+}
+
 func TestKeepAliveKeepsResponsiveConnectionOpen(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
