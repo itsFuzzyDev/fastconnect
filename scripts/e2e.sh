@@ -311,11 +311,23 @@ cat > "$WORK/v6target.py" <<'PY'
 import socket, sys
 body = open(sys.argv[1], "rb").read()
 srv = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-srv.bind(("::1", 0))
-port = srv.getsockname()[1]
-probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-probe.bind(("127.0.0.1", port))
-probe.close()
+for _ in range(100):
+    srv.bind(("::1", 0))
+    port = srv.getsockname()[1]
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("127.0.0.1", port))
+    except OSError:
+        # Another process already owns this number on IPv4. Pick another port
+        # instead of reporting the target as broken.
+        probe.close()
+        srv.close()
+        srv = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        continue
+    probe.close()
+    break
+else:
+    raise RuntimeError("could not find a ::1 port that is free on 127.0.0.1")
 srv.listen(8)
 with open(sys.argv[2], "w") as f:
     f.write(str(port))
