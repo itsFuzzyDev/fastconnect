@@ -309,6 +309,119 @@ func TestKeepAliveDataSkipsPingsWhileStalled(t *testing.T) {
 	}
 }
 
+// TestKeepAliveDataSurvivesInnerControlWriteTimeout reproduces production
+// timing: wait is HeartbeatTimeout (10s), longer than coder/websocket's inner
+// 5 second control write timeout. A relay write starts holding the socket write
+// lock after the ping's stalled check (stalled reports false throughout). The
+// ping write fails on the inner 5 second deadline while the outer wait context
+// is still live. KeepAliveData must treat that as a ping timeout, keep the
+// socket open, and keep pinging once the write finishes.
+func TestKeepAliveDataSurvivesInnerControlWriteTimeout(t *testing.T) {
+	accepted := make(chan struct{})
+	releaseServer := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseServer) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		close(accepted)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		<-releaseServer
+		for {
+			if _, _, err := conn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}))
+	defer func() {
+		release()
+		srv.Close()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	go ws.CloseRead(ctx)
+	select {
+	case <-accepted:
+	case <-ctx.Done():
+		t.Fatal("server did not accept the socket")
+	}
+
+	// Fill TCP buffers with unread messages so a relay write holds ws's write
+	// lock inside the library. The server reads nothing until release().
+	payload := make([]byte, 16<<10)
+	stopWrites := make(chan struct{})
+	writeDone := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stopWrites:
+				writeDone <- nil
+				return
+			default:
+			}
+			wctx, wcancel := context.WithTimeout(ctx, 20*time.Second)
+			err := ws.Write(wctx, websocket.MessageBinary, payload)
+			wcancel()
+			if err != nil {
+				writeDone <- err
+				return
+			}
+		}
+	}()
+	// Confirm the writer is still running (and not failing on a closed socket)
+	// after buffers have filled.
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case err := <-writeDone:
+		t.Fatalf("relay write finished before blocking: %v", err)
+	default:
+	}
+
+	kaDone := make(chan error, 1)
+	go func() {
+		kaDone <- KeepAliveData(ctx, ws, 50*time.Millisecond, HeartbeatTimeout, func() bool { return false })
+	}()
+
+	// One long wait past the library's 5 second inner control write timeout.
+	time.Sleep(6 * time.Second)
+	select {
+	case err := <-kaDone:
+		t.Fatalf("KeepAliveData closed a healthy socket after inner 5s control write timeout: %v", err)
+	default:
+	}
+
+	// Drain the relay write and prove pings and writes still work on the socket.
+	release()
+	close(stopWrites)
+	if err := <-writeDone; err != nil {
+		t.Fatalf("blocked relay write failed after drain: %v", err)
+	}
+	pingCtx, pingCancel := context.WithTimeout(ctx, 2*time.Second)
+	err = ws.Ping(pingCtx)
+	pingCancel()
+	if err != nil {
+		t.Fatalf("ping after inner control write timeout failed: %v", err)
+	}
+
+	cancel()
+	select {
+	case err := <-kaDone:
+		if err != nil {
+			t.Fatalf("data keepalive returned %v after cancel", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("data keepalive did not stop after cancel")
+	}
+}
+
 func TestKeepAliveDataClosesOnNonTimeoutPingError(t *testing.T) {
 	release := make(chan struct{})
 	accepted := make(chan struct{})

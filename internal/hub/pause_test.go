@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func runStalledRelay(t *testing.T, total int64, mustBlock bool) {
 	defer cancel()
 	defer device.CloseNow()
 	defer environment.CloseNow()
-	// The environment reads control frames, including late pongs. The device
+	// The environment reads control frames from the hub. The device
 	// deliberately does not read until the stall ends.
 	go environment.CloseRead(ctx)
 
@@ -187,8 +188,8 @@ func runStalledRelay(t *testing.T, total int64, mustBlock bool) {
 		t.Fatalf("hub write never blocked after feeding all %d chunks", chunks)
 	}
 
-	// Ping from the device while the hub holds the device write lock. Its
-	// pong cannot be sent until the stall clears, so a timeout here is normal.
+	// Ping from the device while the hub holds the device write lock. The hub
+	// never sends pongs on data sockets, so a ping timeout here is normal.
 	if parked {
 		const pause = 6500 * time.Millisecond
 		pingCtx, pingCancel := context.WithTimeout(ctx, 300*time.Millisecond)
@@ -210,12 +211,12 @@ func runStalledRelay(t *testing.T, total int64, mustBlock bool) {
 			time.Sleep(remain)
 		}
 	} else {
-		envPingCtx, envPingCancel := context.WithTimeout(ctx, time.Second)
-		if err := environment.Ping(envPingCtx); err != nil {
-			envPingCancel()
-			t.Fatalf("environment ping with an unstalled hub: %v", err)
-		}
+		envPingCtx, envPingCancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		err := environment.Ping(envPingCtx)
 		envPingCancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("environment ping without hub data pongs = %v, want deadline exceeded", err)
+		}
 		pingCtx, pingCancel := context.WithTimeout(ctx, 300*time.Millisecond)
 		_ = device.Ping(pingCtx)
 		pingCancel()
@@ -272,8 +273,8 @@ func runStalledRelay(t *testing.T, total int64, mustBlock bool) {
 		time.Sleep(time.Millisecond)
 	}
 	if parked {
-		// The environment ping was sent while the hub was blocked. It is read
-		// and answered after the device drains the transfer.
+		// The environment ping was sent while the hub was blocked. The hub
+		// still reads it without writing a pong.
 		_, dataServer := rig.attachedDataSockets(t)
 		for dataServer.pings.Load() == 0 {
 			if time.Now().After(deadline) {

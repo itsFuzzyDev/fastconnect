@@ -120,7 +120,7 @@ The device accepts local TCP connections on `127.0.0.1` only. The reference clie
 | Concurrent sessions per environment, per device | 32 each |
 | Wait for the environment data socket after dial | 10 seconds |
 | Control heartbeat | Ping every 15 seconds; no pong for 10 seconds closes the socket; both hub and environment send pings |
-| Data heartbeat | Ping every 15 seconds from the environment and the device while their relay is not blocked in a write. A missing pong never closes a data socket. A ping timeout is ignored. Other ping errors close the data socket. See [Data socket liveness](#data-socket-liveness). |
+| Data heartbeat | The environment and the device each send a ping every 15 seconds while their local relay write is not in progress. The hub sends no pings on data sockets and never answers pings with pongs on data sockets. A missing pong never closes a data socket. A ping timeout, including the library's 5 second control write lock timeout, never closes a data socket. Other ping errors close the data socket. See [Data socket liveness](#data-socket-liveness). |
 | Data WebSocket message at the hub | 1 MiB |
 | Control WebSocket message at the hub | 4096 bytes |
 | HTTP JSON request body | 4096 bytes |
@@ -129,13 +129,13 @@ The device accepts local TCP connections on `127.0.0.1` only. The reference clie
 
 ### Data socket liveness
 
-A data socket does not use a pong timeout as proof of death. A paused local reader stops the relay from reading its WebSocket. A stalled downstream hop can also hold pongs behind a blocked write after this side's last writes fit in socket buffers. Both cases can leave a healthy session without pongs.
+A data socket does not use pongs as proof of liveness. A paused local reader stops the relay from reading its WebSocket. A write lock held by a stalled relay write can also delay a ping past the library's 5 second control write timeout. Either case can leave a healthy session without pongs.
 
-`KeepAliveData` skips a ping while its relay reports a blocked write. It continues after a ping timeout, whether or not a write was blocked. A non-timeout ping error closes the data socket. Examples are a closed socket and a failed control write. Pings keep idle paths active. They do not decide liveness for a data socket.
+The hub never sends pings or pongs on data sockets. On the hub, `OnPingReceived` returns `false` for data sockets, so the hub `Read` loop never writes a pong frame. A pong write would share the socket write lock with relay writes, and a relay write blocked for more than 5 seconds would fail that pong write and fail `Read`. Suppressing pongs on the hub read path removes that dependency: a peer ping cannot fail the hub read no matter when it arrives or how long a relay write stays blocked. Sending no hub data pings also means the hub never triggers an automatic pong write on a peer whose relay write is blocked. Only control sockets use a pong timeout to decide liveness. Peers keep automatic pong replies on data sockets, which hub traffic never triggers because the hub sends no data pings.
 
-The hub also suppresses a pong on a data socket while its relay write to that socket is blocked. The library otherwise waits 5 seconds for the socket write lock and fails the read when a data write holds it longer. The hub keeps reading. It answers later pings when the write finishes.
+The environment and the device send their own pings on data sockets with `KeepAliveData`, so idle paths from peer to hub carry traffic. `KeepAliveData` skips a ping while its `stalled` callback reports a blocked local relay write. The environment and the device pass their local relay backpressure state. The hub does not run `KeepAliveData` on data sockets. Keeping idle ping traffic peer to hub avoids sending pings into a peer whose relay write lock is held.
 
-One narrow race remains. If a ping arrives just before a hub relay write starts, the automatic pong can pass its check and then wait behind that write. A write blocked for more than 5 seconds then fails the hub read and closes both data sockets. Pings sent during a blocked write do not hit this race.
+`KeepAliveData` treats any `context.DeadlineExceeded` error returned by `Ping` as a timeout and continues the loop. This covers both a pong that does not arrive within `wait` (10 seconds in production) and the library's inner 5 second timeout on acquiring the socket write lock to write the ping. The inner timeout can fire first in production because `wait` is 10 seconds while the library write lock timeout is 5 seconds. A non-timeout ping error closes the data socket. Examples are a closed socket and a TCP connection reset. Dead data peers are removed by TCP keepalive and the kernel retransmission timers below.
 
 All hub connections and all device and environment hub connections use TCP keepalive. The settings are idle 30 seconds, interval 10 seconds, and count 3. Each platform also bounds unacknowledged TCP retransmissions where the kernel supports it:
 

@@ -339,23 +339,35 @@ func isWebSocketRequest(r *http.Request) bool {
 	return false
 }
 
-// dataSocket is one hub data WebSocket. writing is true while the hub relay
-// holds or waits for this socket's write lock. During that time an automatic pong
-// would wait behind the data write and fail after the library's 5 second control
-// timeout. Suppressing that pong keeps the read side alive; a later ping is
-// answered once the write finishes.
+// dataSocket is one hub data WebSocket. writing is true while a hub relay write
+// to this socket holds or waits for its write lock. pingHook is set only by tests
+// to order a ping before a write.
 type dataSocket struct {
-	conn    *websocket.Conn
-	writing atomic.Bool
-	pings   atomic.Int64
+	conn     *websocket.Conn
+	writing  atomic.Bool
+	pings    atomic.Int64
+	pingHook atomic.Pointer[func()]
 }
 
 func acceptDataSocket(w http.ResponseWriter, r *http.Request) (*dataSocket, error) {
 	d := &dataSocket{}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		// Never pong from the read path, and never send data pings from the hub.
+		// A pong write shares the library's write lock with relay writes and
+		// fails after the library's 5 second control timeout if a relay write
+		// blocks behind a stalled reader. Failing that write fails Read and
+		// closes both sockets of a healthy session, even when the ping arrived
+		// before the write started. Peers send their own pings with KeepAliveData
+		// and ignore missing pongs. Sending no hub data pings also avoids making
+		// older peers auto-pong behind their own stalled relay writes.
 		OnPingReceived: func(context.Context, []byte) bool {
 			d.pings.Add(1)
-			return !d.writing.Load()
+			defer func() {
+				if hook := d.pingHook.Load(); hook != nil {
+					(*hook)()
+				}
+			}()
+			return false
 		},
 	})
 	if err != nil {
