@@ -76,6 +76,21 @@ func TestEnvironmentAccessHelp(t *testing.T) {
 			}
 		})
 	}
+	// Flag values that happen to match access command names are not help topics.
+	for _, args := range [][]string{
+		{"--state", "clients", "--help"},
+		{"--state=allow", "--help"},
+		{"--allow-ports", "remove", "--help"},
+		{"--allow-ports=clients", "--help"},
+	} {
+		out, err := captureStdout(t, func() error { return run("environment", args) })
+		if err != nil {
+			t.Fatalf("environment %v: %v", args, err)
+		}
+		if out != environmentHelp {
+			t.Fatalf("environment %v printed the wrong help:\n%s", args, out)
+		}
+	}
 }
 
 func TestHelpCommandSelectsTopic(t *testing.T) {
@@ -86,6 +101,7 @@ func TestHelpCommandSelectsTopic(t *testing.T) {
 		{nil, usageText},
 		{[]string{"forward"}, commandHelp["forward"]},
 		{[]string{"environment", "allow"}, commandHelp["environment allow"]},
+		{[]string{"environment", "remove"}, commandHelp["environment remove"]},
 		{[]string{"environment", "clients"}, commandHelp["environment clients"]},
 	}
 	for _, tc := range cases {
@@ -107,15 +123,27 @@ func TestHelpCommandSelectsTopic(t *testing.T) {
 }
 
 func TestHelpRejectsUnknownTopic(t *testing.T) {
-	for _, args := range [][]string{{"not-a-command"}, {"environment", "not-a-command"}} {
-		if _, err := captureStdout(t, func() error { return run("help", args) }); err == nil || !strings.Contains(err.Error(), "unknown help topic") {
+	for _, args := range [][]string{{"not-a-command"}, {"environment", "not-a-command"}, {"forward", "extra"}} {
+		out, err := captureStdout(t, func() error { return run("help", args) })
+		if err == nil || !strings.Contains(err.Error(), "unknown help topic") {
 			t.Fatalf("help %v error = %v, want unknown help topic", args, err)
 		}
+		if out != "" {
+			t.Fatalf("help %v printed text with its error: %q", args, out)
+		}
 	}
-	if _, err := captureStdout(t, func() error { return run("not-a-command", []string{"--help"}) }); err == nil || !strings.Contains(err.Error(), "unknown command") {
+	out, err := captureStdout(t, func() error { return run("not-a-command", []string{"--help"}) })
+	if err == nil || !strings.Contains(err.Error(), "unknown command") {
 		t.Fatalf("unknown command help error = %v, want unknown command", err)
 	}
-	if _, err := captureStdout(t, func() error { return run("help", []string{"--bogus"}) }); err == nil || !strings.Contains(err.Error(), "usage: fastconnect help") {
+	if out != "" {
+		t.Fatalf("unknown command help printed text with its error: %q", out)
+	}
+	out, err = captureStdout(t, func() error { return run("help", []string{"--bogus"}) })
+	if err == nil || !strings.Contains(err.Error(), "usage: fastconnect help") {
 		t.Fatalf("bad help flag error = %v, want usage", err)
+	}
+	if out != "" {
+		t.Fatalf("bad help flag printed text with its error: %q", out)
 	}
 }

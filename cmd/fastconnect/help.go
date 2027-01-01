@@ -29,7 +29,7 @@ Usage:
   fastconnect add-environment NAME --hub URL [--admin TOKEN]
 
 Arguments:
-  NAME          Environment name. Use 1-32 lowercase letters, digits or hyphens.
+  NAME          Environment name. Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.
 
 Options:
   --hub URL     Public hub address. Use https:// for a remote hub.
@@ -44,7 +44,7 @@ Usage:
   fastconnect add-client NAME --hub URL [--admin TOKEN]
 
 Arguments:
-  NAME          Device name. Use 1-32 lowercase letters, digits or hyphens.
+  NAME          Device name. Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.
 
 Options:
   --hub URL     Public hub address. Use https:// for a remote hub.
@@ -95,7 +95,7 @@ the saved configuration. The agent dials out to the hub and reaches only loopbac
 Options for enrollment and start:
   --allow-ports LIST   Comma-separated target ports, for example 22,3000. Without it, allowed devices
                        can reach every loopback port. The value is not saved across restarts.
-  --enroll-only        Save the invite and identity, then exit without starting the agent.
+  --enroll-only        Save the enrolled config and identity, then exit without starting the agent.
   --state DIR          State directory for this environment. Overrides FASTCONNECT_HOME and the default.
 
 Access commands:
@@ -136,8 +136,8 @@ const environmentClientsHelp = `fastconnect environment clients - list devices a
 Usage:
   fastconnect environment clients [--state DIR]
 
-Each line is the full certificate fingerprint of one allowed device. An empty list refuses every
-device. Run this as the normal user that runs the environment service.
+Each line is the full certificate fingerprint of one allowed device. When the list is empty, the command
+prints no allowed clients. Run this as the normal user that runs the environment service.
 
 Options:
   --state DIR   Environment state directory. Overrides FASTCONNECT_HOME and the default.
@@ -172,8 +172,8 @@ const environmentsHelp = `fastconnect environments - list environments on the hu
 Usage:
   fastconnect environments [--state DIR]
 
-Each line gives an environment name, whether it is online, and its certificate fingerprint.
-The command uses the saved hub address and device token.
+Each line gives an environment name, whether it is online, and the first 16 characters of its
+certificate fingerprint. The command uses the saved hub address and device token.
 
 Options:
   --state DIR   Client state directory. Overrides FASTCONNECT_HOME and the default.
@@ -185,7 +185,7 @@ Usage:
   fastconnect forward ENVIRONMENT LOCAL_PORT:REMOTE_PORT [--state DIR]
 
 Arguments:
-  ENVIRONMENT            Saved environment name.
+  ENVIRONMENT            Environment name on the hub. See fastconnect environments.
   LOCAL_PORT:REMOTE_PORT Local port on 127.0.0.1 and port on the environment loopback.
                          Use local port 0 to pick a free port. Remote port range is 1-65535.
 
@@ -252,13 +252,6 @@ func printHelp(words []string) error {
 		return nil
 	}
 	key := strings.Join(names, " ")
-	if len(names) > 1 && names[0] == "environment" {
-		// Only access commands have their own help pages.
-		if len(names) == 2 && map[string]bool{"allow": true, "remove": true, "clients": true}[names[1]] {
-			fmt.Print(commandHelp[key])
-			return nil
-		}
-	}
 	if text, ok := commandHelp[key]; ok {
 		fmt.Print(text)
 		return nil
@@ -270,7 +263,16 @@ func printHelp(words []string) error {
 // subcommands under environment.
 func printCommandHelp(cmd string, args []string) error {
 	if cmd == "environment" {
-		for _, arg := range args {
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			// Skip flag values so a state directory named allow or clients is not a help topic.
+			if arg == "--state" || arg == "--allow-ports" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(arg, "--state=") || strings.HasPrefix(arg, "--allow-ports=") {
+				continue
+			}
 			if arg == "allow" || arg == "remove" || arg == "clients" {
 				fmt.Print(commandHelp["environment "+arg])
 				return nil
