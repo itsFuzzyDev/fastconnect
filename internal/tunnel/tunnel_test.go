@@ -70,6 +70,7 @@ func TestKeepAliveStopsWhenPeerIsSilent(t *testing.T) {
 func TestKeepAliveCancellationDuringPingLeavesConnectionOpen(t *testing.T) {
 	pingSeen := make(chan struct{})
 	delivered := make(chan struct{})
+	releasePeer := make(chan struct{})
 	var once sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -89,11 +90,16 @@ func TestKeepAliveCancellationDuringPingLeavesConnectionOpen(t *testing.T) {
 			}
 			if typ == websocket.MessageBinary && string(data) == "still-open" {
 				close(delivered)
+				// Keep the socket open until the test ends so the client's write
+				// cannot race with this handler closing its side.
+				<-releasePeer
 				return
 			}
 		}
 	}))
 	defer srv.Close()
+	// Registered after srv.Close so it runs first and lets the handler return.
+	defer close(releasePeer)
 
 	dialCtx, cancelDial := context.WithTimeout(context.Background(), 2*time.Second)
 	conn, _, err := websocket.Dial(dialCtx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
